@@ -98,10 +98,12 @@ module.exports = function wifiRoutes(ctx) {
       if (iface === "wlp0s20f3") { sendJSON(res, 403, { error: "wlp0s20f3 is the CONNECTIVITY card — scanning with it is forbidden" }); return true; }
       const script = `
 set -u
-ip link set ${iface} up 2>/dev/null || true
+ip link set ${iface} down 2>/dev/null || true
 iw dev ${iface} set type managed 2>/dev/null || true
+ip link set ${iface} up 2>/dev/null || true
+sleep 1
 iw dev ${iface} scan 2>/dev/null | awk '
-  /^BSS / { if (bss!="") flush(); bss=$2; ssid=""; freq=""; sig=""; rsn=0 }
+  /^BSS / { if (bss!="") flush(); bss=$2; sub(/\\(.*/, "", bss); gsub(/^[ \\t]+|[ \\t]+$/, "", bss); ssid=""; freq=""; sig=""; rsn=0 }
   /SSID:/ { ssid=substr($0, index($0,"SSID:")+5); gsub(/^[ \\t]+|[ \\t]+$/, "", ssid) }
   /freq:/ { freq=$2 }
   /signal:/ { sig=$2 }
