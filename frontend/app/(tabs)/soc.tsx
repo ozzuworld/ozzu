@@ -42,9 +42,11 @@ const SUB_TABS = [
   { key: "chains", label: "CHAINS" },
   { key: "findings", label: "FINDINGS" },
   { key: "activity", label: "ACTIVITY" },
+  { key: "wifi", label: "WIFI ▸" }, // pushes /soc/wifi (capture console), not a sub-tab
 ] as const;
 
-type SubTab = typeof SUB_TABS[number]["key"];
+type TabKey = typeof SUB_TABS[number]["key"];
+type SubTab = Exclude<TabKey, "wifi">;
 
 const SEV_FILTERS = [
   { key: "", label: "ALL" },
@@ -198,7 +200,7 @@ export default function SOCScreen() {
             {SUB_TABS.map((tab) => (
               <Pressable
                 key={tab.key}
-                onPress={() => setActiveTab(tab.key)}
+                onPress={() => (tab.key === "wifi" ? router.push("/soc/wifi") : setActiveTab(tab.key))}
                 style={{
                   paddingHorizontal: 14,
                   paddingVertical: 7,

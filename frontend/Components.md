@@ -91,7 +91,9 @@ container: banner, stage track, components, advisory/runs/findings/artifacts/
 coord segments, ops-record rows), `soc/findings.tsx` (every finding with its
 status, lifecycle/severity/chain filters, deep-linkable `?lifecycle=`),
 `soc/[id].tsx` (engagement OPS RECORD — reachable ONLY from a chain's ops
-rows, not app navigation). Data: `/soc/overview`, `/soc/chains[/:slug]`,
+rows, not app navigation), `soc/wifi.tsx` (handshake capture console —
+device → wifi card → technique → run; GET/POST `/soc/wifi/*`, deauth
+server-gated by engagement scope; pushed via the WIFI ▸ pill). Data: `/soc/overview`, `/soc/chains[/:slug]`,
 `/soc/findings[/:id]`, `/soc/artifacts/:id/content` (sanitized only).
 Preview any screen with REAL data: `scripts/preview-screen.sh soc-home|soc-chain
 slug=X|soc-findings|soc-eng id=X`. Architecture:

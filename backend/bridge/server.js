@@ -47,6 +47,7 @@ const businessEmailRoutes = require("./routes/business-email");
 const vaultRoutes = require("./routes/vault");
 const financeRoutes = require("./routes/finance");
 const octoprintRoutes = require("./routes/octoprint");
+const wifiRoutes = require("./routes/wifi");
 const socRoutes = require("./routes/soc");
 const secopRoutes = require("./routes/secop");
 const jobsRoutes = require("./routes/jobs");
@@ -1626,6 +1627,7 @@ function getRouteHandlers() {
       finance: financeRoutes(routeCtx),
       octoprint: octoprintRoutes(routeCtx),
       soc: socRoutes(routeCtx),
+      wifi: wifiRoutes(routeCtx),
       ozzuSource: ozzuSourceRoutes(routeCtx),
       secop: secopRoutes(routeCtx),
       jobs: jobsRoutes(routeCtx),
@@ -1779,6 +1781,7 @@ async function handleRequest(req, res) {
   if (await r.finance(req, res, pathname, url)) return;
   if (await r.octoprint(req, res, pathname, url)) return;
   if (await r.soc(req, res, pathname, url)) return;
+  if (await r.wifi(req, res, pathname, url)) return;
   if (await r.secop(req, res, pathname, url)) return;
   if (await r.jobs(req, res, pathname, url)) return;
   // discover BEFORE media: media.js catch-alls every /media* path (Seerr lane)
