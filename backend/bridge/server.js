@@ -1736,7 +1736,6 @@ async function handleRequest(req, res) {
     "/ozzu.json", "/icon.png", "/ozzu-latest.ipa",
     "/anisette-servers.json", "/anisette.json",
     "/iphone-pairing", "/ios-setup",
-    "/dev/wifi", // browser dev console (static HTML; API calls inside it still need the key)
     "/api/manifest", // expo-updates OTA manifest
     // TV Device-Owner self-update (dir_1790443814736): the updater is a bare
     // fetch (App.tsx) + native URL.openConnection() (DeviceOwnerModule.kt) —

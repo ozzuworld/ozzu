@@ -163,16 +163,16 @@ const ROLE_SUB  = { attack: "RTL8812AU — capture card", lab: "hwsim — OZZU-T
 
 async function api(path, opts = {}) {
   const k = key();
-  if (!k) throw new Error("API key missing — paste BRIDGE_API_KEY from backend/.env");
-  opts.headers = Object.assign({
-    "Content-Type": "application/json",
-    "Authorization": "Bearer " + k,
-  }, opts.headers || {});
+  const h = { "Content-Type": "application/json" };
+  if (k) h.Authorization = "Bearer " + k;   // keyless works on WG/LAN; key needed only elsewhere
+  opts.headers = Object.assign(h, opts.headers || {});
   const res = await fetch("/bridge" + path, opts);
   let body = null;
   try { body = await res.json(); } catch(e){}
   if (!res.ok) {
-    const e = new Error((body && (body.error || body.detail)) || ("HTTP " + res.status));
+    let msg = (body && (body.error || body.detail)) || ("HTTP " + res.status);
+    if (res.status === 401) msg = "401 — WG/LAN needs no key; from anywhere else paste BRIDGE_API_KEY (backend/.env)";
+    const e = new Error(msg);
     e.detail = body && body.detail; e.status = res.status;
     throw e;
   }

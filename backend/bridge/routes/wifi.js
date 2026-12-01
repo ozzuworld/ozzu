@@ -64,13 +64,18 @@ done
 `;
 
 module.exports = function wifiRoutes(ctx) {
-  const { sendJSON, parseBody, db, requireAuth } = ctx;
+  const { sendJSON, parseBody, db, requireAuth, isPublicRequest } = ctx;
 
   return async function wifiHandler(req, res, pathname) {
-    // ── GET /dev/wifi — browser dev console (same-origin page for testing the capture flow) ──
-    // Served unauthenticated (PUBLIC_ALLOWLIST) like /ios-setup; the page holds no
-    // secrets — every API call inside it needs the BRIDGE_API_KEY pasted by the user.
+    // ── GET /dev/wifi — browser dev console (WG/LAN ONLY, hole closed 2026-12-01) ──
+    // KK no longer owns the domain — the public door must not serve this page.
+    // isPublicRequest() = real client is not on WG/LAN/loopback (covers public
+    // nginx hop AND direct public connections). 404 key-independently.
     if (req.method === "GET" && pathname === "/dev/wifi") {
+      if (isPublicRequest(req)) {
+        sendJSON(res, 404, { error: "not found" });
+        return true;
+      }
       try {
         const html = fs.readFileSync(path.join(__dirname, "..", "public", "dev-wifi.html"), "utf8");
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
