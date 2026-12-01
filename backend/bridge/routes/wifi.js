@@ -15,6 +15,8 @@
 "use strict";
 
 const { spawn } = require("child_process");
+const fs = require("fs");
+const path = require("path");
 
 const ATTACK_HOST = "root@10.9.0.5";          // bridge-01 metal
 const LIFELINE_MAC = "c4:23:60:da:c6:40";     // wlp0s20f3 — connectivity card, never touched
@@ -65,6 +67,21 @@ module.exports = function wifiRoutes(ctx) {
   const { sendJSON, parseBody, db, requireAuth } = ctx;
 
   return async function wifiHandler(req, res, pathname) {
+    // ── GET /dev/wifi — browser dev console (same-origin page for testing the capture flow) ──
+    // Served unauthenticated (PUBLIC_ALLOWLIST) like /ios-setup; the page holds no
+    // secrets — every API call inside it needs the BRIDGE_API_KEY pasted by the user.
+    if (req.method === "GET" && pathname === "/dev/wifi") {
+      try {
+        const html = fs.readFileSync(path.join(__dirname, "..", "public", "dev-wifi.html"), "utf8");
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(html);
+      } catch (e) {
+        res.writeHead(500, { "Content-Type": "text/plain" });
+        res.end("dev-wifi.html missing: " + e.message);
+      }
+      return true;
+    }
+
     // ── GET /soc/wifi/interfaces ──
     if (req.method === "GET" && pathname === "/soc/wifi/interfaces") {
       if (!requireAuth(req, res)) return true;

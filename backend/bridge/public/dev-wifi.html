@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WIFI CAPTURE — DEV CONSOLE</title>
+<style>
+  :root{
+    --bg:#0A0A0A; --card:#1A1A1A; --hairline:rgba(255,255,255,0.08);
+    --text:#FFFFFF; --tert:#737373; --micro:#525252;
+    --accent:#06B6D4; --amber:#F59E0B; --red:#EF4444; --green:#22C55E;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--text);font-family:ui-monospace,"SF Mono","Cascadia Mono",Menlo,Consolas,monospace;
+       padding:24px 16px 64px;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:520px;margin:0 auto}
+  /* header */
+  .hd{display:flex;align-items:center;gap:10px;margin-bottom:4px}
+  .hd .dot{width:8px;height:8px;border-radius:99px;background:var(--accent);box-shadow:0 0 10px var(--accent)}
+  .hd h1{font-size:15px;letter-spacing:3px;font-weight:600}
+  .sub{font-size:10px;letter-spacing:2px;color:var(--tert);text-transform:uppercase;margin-bottom:20px}
+  /* key row */
+  .keyrow{display:flex;gap:8px;margin-bottom:16px}
+  .keyrow input{flex:1}
+  .keyrow button{flex:none}
+  input,select{background:#0F0F0F;border:1px solid var(--hairline);color:var(--text);
+    font:inherit;font-size:12px;padding:9px 10px;border-radius:8px;outline:none;width:100%}
+  input:focus,select:focus{border-color:var(--accent)}
+  /* cards */
+  .card{background:var(--card);border:1px solid var(--hairline);border-left:3px solid var(--accent);
+    border-radius:12px;padding:14px 16px;margin-bottom:12px}
+  .card.warn{border-left-color:var(--amber)}
+  .card.err{border-left-color:var(--red)}
+  .card.ok{border-left-color:var(--green)}
+  .c-label{font-size:9px;letter-spacing:2px;color:var(--micro);text-transform:uppercase;margin-bottom:10px}
+  .c-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+  .c-title{font-size:13px;font-weight:600}
+  .row{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;border:1px solid transparent;cursor:pointer;
+    transition:opacity .12s,transform .08s;margin-bottom:6px}
+  .row:hover{opacity:.92}
+  .row:active{transform:scale(.98)}
+  .row.sel{background:rgba(6,182,212,0.10);border-color:var(--accent)}
+  .row.dis{opacity:.4;cursor:not-allowed}
+  .row .name{font-size:12px;font-weight:600}
+  .row .meta{font-size:10px;color:var(--tert);margin-top:2px;word-break:break-all}
+  .row .right{margin-left:auto;text-align:right;flex:none}
+  /* chips */
+  .chip{display:inline-block;font-size:9px;letter-spacing:2px;padding:3px 8px;border-radius:4px;
+    background:rgba(255,255,255,0.05);color:var(--tert);border:1px solid var(--hairline)}
+  .chip.attack{color:var(--accent);border-color:var(--accent);background:rgba(6,182,212,0.08)}
+  .chip.lab{color:var(--amber);border-color:var(--amber);background:rgba(245,158,11,0.08)}
+  .chip.life{color:var(--red);border-color:var(--red);background:rgba(239,68,68,0.08)}
+  .chip.sel{color:var(--bg);background:var(--accent);border-color:var(--accent)}
+  /* pills */
+  .pills{display:flex;gap:6px;flex-wrap:wrap}
+  .pill{font-size:10px;letter-spacing:2px;padding:7px 12px;border-radius:99px;border:1px solid var(--hairline);
+    color:var(--tert);background:transparent;cursor:pointer;font-family:inherit}
+  .pill.on{color:var(--bg);background:var(--accent);border-color:var(--accent);font-weight:600}
+  .pill.warn.on{background:var(--amber);border-color:var(--amber)}
+  /* fields */
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .fld label{display:block;font-size:9px;letter-spacing:2px;color:var(--micro);text-transform:uppercase;margin-bottom:6px}
+  .note{font-size:9px;letter-spacing:1px;color:var(--amber);margin-top:8px;text-transform:uppercase}
+  /* run button */
+  .run{width:100%;margin-top:10px;background:var(--accent);color:var(--bg);border:none;border-radius:10px;
+    padding:13px;font:inherit;font-size:12px;font-weight:700;letter-spacing:3px;cursor:pointer;
+    transition:opacity .12s,transform .08s}
+  .run:hover{opacity:.92}.run:active{transform:scale(.98)}
+  .run:disabled{opacity:.45;cursor:not-allowed}
+  .spinner{display:inline-block;width:12px;height:12px;border:2px solid var(--bg);border-top-color:transparent;
+    border-radius:99px;animation:sp .8s linear infinite;vertical-align:-2px;margin-right:8px}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  /* verdict */
+  .verdict{font-size:13px;font-weight:700;letter-spacing:1px;margin-bottom:12px}
+  .verdict.ok{color:var(--green)} .verdict.no{color:var(--amber)} .verdict.bad{color:var(--red)}
+  .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px}
+  .stat{border:1px solid var(--hairline);border-radius:8px;padding:8px 10px}
+  .stat .n{font-size:18px;font-weight:700}
+  .stat .l{font-size:8px;letter-spacing:2px;color:var(--micro);text-transform:uppercase;margin-top:2px}
+  .kv{font-size:10px;color:var(--tert);word-break:break-all;line-height:1.6}
+  .kv b{color:var(--text);font-weight:600}
+  .hash{font-size:9px;color:var(--micro);background:#0F0F0F;border:1px solid var(--hairline);
+    border-radius:8px;padding:8px;word-break:break-all;margin-top:8px}
+  .foot{margin-top:20px;font-size:9px;letter-spacing:1px;color:var(--micro);text-transform:uppercase;line-height:1.8}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hd"><div class="dot"></div><h1>WIFI CAPTURE</h1></div>
+  <div class="sub">dev console · bridge-01 · soc/wifi · public door</div>
+
+  <div class="keyrow">
+    <input id="key" type="password" placeholder="BRIDGE_API_KEY (backend/.env)" autocomplete="off">
+    <button class="pill on" id="loadCards" style="border-radius:8px">LOAD</button>
+  </div>
+
+  <div class="card">
+    <div class="c-head"><div class="c-title">DEVICE</div><div class="chip attack">✓ bridge-01</div></div>
+    <div class="kv"><b>10.9.0.5</b> metal · radios via SSH · hcxdumptool v7</div>
+  </div>
+
+  <div class="card" id="cardsCard">
+    <div class="c-head"><div class="c-title">WIFI CARDS</div><button class="pill" id="reload">REFRESH</button></div>
+    <div id="cards"><div class="kv">Paste the API key and press LOAD.</div></div>
+  </div>
+
+  <div class="card">
+    <div class="c-head"><div class="c-title">TECHNIQUE</div></div>
+    <div class="pills" id="pills">
+      <button class="pill on" data-mode="passive">PASSIVE</button>
+      <button class="pill" data-mode="reauth">REAUTH</button>
+      <button class="pill warn" data-mode="deauth">DEAUTH</button>
+    </div>
+    <div class="grid2" style="margin-top:12px">
+      <div class="fld"><label>CHANNEL</label><input id="chan" value="6a" placeholder="6a"></div>
+      <div class="fld"><label>SECONDS (≤120)</label><input id="secs" value="45" type="number" min="10" max="120"></div>
+    </div>
+    <div id="deauthFlds" style="display:none;margin-top:10px">
+      <div class="fld"><label>BSSID</label><input id="bssid" placeholder="AA:BB:CC:DD:EE:FF"></div>
+      <div class="fld" style="margin-top:8px"><label>ENGAGEMENT ID (scope must name BSSID/SSID)</label><input id="eng" placeholder="e.g. SKYLINE-SOC-2026-150"></div>
+      <div class="note">SERVER GATE: engagement scope must NAME this bssid/ssid — readable owner-signed scope or client SOW</div>
+    </div>
+    <button class="run" id="run" disabled>RUN CAPTURE</button>
+    <div id="state" class="kv" style="margin-top:10px"></div>
+  </div>
+
+  <div class="card ok" id="verdict" style="display:none">
+    <div class="c-label">VERDICT</div>
+    <div class="verdict ok" id="vtext">◉ HANDSHAKE CAPTURED</div>
+    <div class="stats">
+      <div class="stat"><div class="n" id="stHash">0</div><div class="l">HASHES</div></div>
+      <div class="stat"><div class="n" id="stEapol">0</div><div class="l">EAPOL</div></div>
+      <div class="stat"><div class="n" id="stPmkid">0</div><div class="l">PMKID</div></div>
+    </div>
+    <div class="kv" id="vkv"></div>
+    <div class="hash" id="vhash"></div>
+  </div>
+
+  <div class="card err" id="errCard" style="display:none">
+    <div class="c-label">ERROR</div>
+    <div class="verdict bad" id="etext"></div>
+    <div class="kv" id="edetail"></div>
+  </div>
+
+  <div class="foot">gates: lifeline card locked · deauth scope-gated · reauth lab-only (restarts our OZZU-TEST client)<br>
+  public door read-timeout 300s → keep capture ≤120s · hash output = mode-22000 (.16800) → crack-verdict.sh</div>
+</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+const KEY = "ozzu-dev-wifi-key";
+let ifaces = [], mode = "passive", running = false;
+
+const key = () => $("key").value.trim();
+const saveKey = () => { try { localStorage.setItem(KEY, key()); } catch(e){} };
+$("key").value = (() => { try { return localStorage.getItem(KEY) || ""; } catch(e){ return ""; } })();
+$("key").addEventListener("change", saveKey);
+
+const ROLE_CHIP = { attack: ["ATTACK","attack"], lab: ["LAB","lab"], lifeline: ["LIFELINE","life"], other: ["RADIO",""] };
+const ROLE_SUB  = { attack: "RTL8812AU — capture card", lab: "hwsim — OZZU-TEST lab", lifeline: "CONNECTIVITY CARD — NEVER CAPTURED (MGMT LIFELINE)", other: "unclassified" };
+
+async function api(path, opts = {}) {
+  const k = key();
+  if (!k) throw new Error("API key missing — paste BRIDGE_API_KEY from backend/.env");
+  opts.headers = Object.assign({
+    "Content-Type": "application/json",
+    "Authorization": "Bearer " + k,
+  }, opts.headers || {});
+  const res = await fetch("/bridge" + path, opts);
+  let body = null;
+  try { body = await res.json(); } catch(e){}
+  if (!res.ok) {
+    const e = new Error((body && (body.error || body.detail)) || ("HTTP " + res.status));
+    e.detail = body && body.detail; e.status = res.status;
+    throw e;
+  }
+  return body;
+}
+
+function renderCards() {
+  const el = $("cards");
+  if (!ifaces.length) { el.innerHTML = '<div class="kv">No interfaces returned.</div>'; return; }
+  const list = ifaces.filter(i => i.capturable !== false || i.role === "lifeline").sort((a,b) =>
+    (a.role==="lifeline"?1:0) - (b.role==="lifeline"?1:0) || (b.role==="attack") - (a.role==="attack"));
+  const sel = ifaces.find(i => i.role === "attack") || ifaces.find(i => i.role === "lab") || null;
+  if (sel && !document.querySelector(".row.sel")) localStorage.setItem("ozzu-dev-wifi-iface", sel.name);
+  const cur = localStorage.getItem("ozzu-dev-wifi-iface");
+  el.innerHTML = list.map(i => {
+    const [chipTxt, chipCls] = ROLE_CHIP[i.role] || ROLE_CHIP.other;
+    const dis = i.role === "lifeline";
+    const isSel = !dis && i.name === cur;
+    const typ = i.type || "?";
+    return '<div class="row ' + (dis?"dis":"") + (isSel?" sel":"") + '" data-name="' + esc(i.name) + '">'
+      + '<div><div class="name">' + esc(i.name) + '</div><div class="meta">' + esc(i.mac) + ' · ' + esc(typ) + (i.channel ? ' · ch ' + esc(i.channel) : '') + '</div></div>'
+      + '<div class="right"><div class="chip ' + chipCls + '">' + chipTxt + '</div><div class="meta">' + esc(ROLE_SUB[i.role] || "") + '</div></div></div>';
+  }).join("");
+  el.querySelectorAll(".row:not(.dis)").forEach(r => r.onclick = () => {
+    localStorage.setItem("ozzu-dev-wifi-iface", r.dataset.name);
+    el.querySelectorAll(".row").forEach(x => x.classList.remove("sel"));
+    r.classList.add("sel");
+    $("run").disabled = false;
+  });
+  if (cur && !list.find(i => i.name === cur)) $("run").disabled = true;
+  else $("run").disabled = !cur;
+}
+
+async function loadCards() {
+  saveKey();
+  const c = $("cards"); c.innerHTML = '<div class="kv">Loading interfaces from bridge-01…</div>';
+  try {
+    const d = await api("/soc/wifi/interfaces");
+    ifaces = d.interfaces || [];
+    renderCards();
+  } catch(e) {
+    c.innerHTML = '<div class="kv">' + esc(e.message) + '</div>';
+  }
+}
+$("loadCards").onclick = loadCards;
+$("reload").onclick = loadCards;
+
+document.querySelectorAll(".pill[data-mode]").forEach(p => p.onclick = () => {
+  mode = p.dataset.mode;
+  document.querySelectorAll(".pill[data-mode]").forEach(x => x.classList.remove("on"));
+  p.classList.add("on");
+  $("deauthFlds").style.display = mode === "deauth" ? "block" : "none";
+});
+
+$("run").onclick = async () => {
+  if (running) return;
+  const iface = localStorage.getItem("ozzu-dev-wifi-iface");
+  if (!iface) { return; }
+  const channel = $("chan").value.trim() || "6a";
+  const seconds = Math.min(120, Math.max(10, parseInt($("secs").value, 10) || 45));
+  const body = { iface, channel, mode, seconds };
+  if (mode === "deauth") { body.bssid = $("bssid").value.trim(); body.engagement_id = $("eng").value.trim(); }
+  running = true;
+  $("run").disabled = true;
+  $("run").innerHTML = '<span class="spinner"></span>CAPTURING ' + esc(channel.toUpperCase()) + ' · ' + seconds + 'S';
+  $("state").innerHTML = "";
+  $("verdict").style.display = "none"; $("errCard").style.display = "none";
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), seconds * 1000 + 150000);
+  try {
+    const d = await api("/soc/wifi/capture", { method: "POST", body: JSON.stringify(body), signal: ac.signal });
+    $("verdict").style.display = "block";
+    $("verdict").className = "card " + (d.captured ? "ok" : "warn");
+    $("vtext").className = "verdict " + (d.captured ? "ok" : "no");
+    $("vtext").textContent = d.captured ? "◉ HANDSHAKE CAPTURED" : "○ NO HANDSHAKE";
+    $("stHash").textContent = d.hash_lines ?? 0;
+    $("stEapol").textContent = d.eapol ?? 0;
+    $("stPmkid").textContent = d.pmkid ?? 0;
+    $("vkv").innerHTML =
+      "<b>SSID</b> " + esc(d.ssid || "—") + "<br><b>IFACE</b> " + esc(d.iface) + " · <b>MODE</b> " + esc(d.mode) +
+      " · <b>CH</b> " + esc(d.channel) + " · <b>SECS</b> " + esc(d.seconds) +
+      "<br><b>DIR</b> " + esc(d.dir || "—") + "<br><b>EXIT</b> " + esc(d.exit_reason || "—");
+    $("vhash").textContent = d.hash_head ? (String(d.hash_head).slice(0, 64) + (String(d.hash_head).length > 64 ? "…" : "")) : (d.convert_log || "");
+  } catch(e) {
+    $("errCard").style.display = "block";
+    $("etext").textContent = e.status ? ("HTTP " + e.status) : "REQUEST FAILED";
+    $("edetail").textContent = e.message + (e.detail ? " — " + e.detail : "");
+  } finally {
+    clearTimeout(t); running = false;
+    $("run").disabled = false;
+    $("run").textContent = "RUN CAPTURE";
+  }
+};
+</script>
+</body>
+</html>
