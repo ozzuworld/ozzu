@@ -50,6 +50,7 @@
   .chip.attack{color:var(--accent);border-color:var(--accent);background:rgba(6,182,212,0.08)}
   .chip.lab{color:var(--amber);border-color:var(--amber);background:rgba(245,158,11,0.08)}
   .chip.life{color:var(--red);border-color:var(--red);background:rgba(239,68,68,0.08)}
+  .chip.rsn{color:var(--green);border-color:var(--green);background:rgba(34,197,94,0.08)}
   .chip.sel{color:var(--bg);background:var(--accent);border-color:var(--accent)}
   /* pills */
   .pills{display:flex;gap:6px;flex-wrap:wrap}
@@ -57,6 +58,7 @@
     color:var(--tert);background:transparent;cursor:pointer;font-family:inherit}
   .pill.on{color:var(--bg);background:var(--accent);border-color:var(--accent);font-weight:600}
   .pill.warn.on{background:var(--amber);border-color:var(--amber)}
+  .pill.red.on{background:var(--red);border-color:var(--red)}
   /* fields */
   .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
   .fld label{display:block;font-size:9px;letter-spacing:2px;color:var(--micro);text-transform:uppercase;margin-bottom:6px}
@@ -67,6 +69,7 @@
     transition:opacity .12s,transform .08s}
   .run:hover{opacity:.92}.run:active{transform:scale(.98)}
   .run:disabled{opacity:.45;cursor:not-allowed}
+  .run.danger{background:var(--red)}
   .spinner{display:inline-block;width:12px;height:12px;border:2px solid var(--bg);border-top-color:transparent;
     border-radius:99px;animation:sp .8s linear infinite;vertical-align:-2px;margin-right:8px}
   @keyframes sp{to{transform:rotate(360deg)}}
@@ -81,16 +84,17 @@
   .kv b{color:var(--text);font-weight:600}
   .hash{font-size:9px;color:var(--micro);background:#0F0F0F;border:1px solid var(--hairline);
     border-radius:8px;padding:8px;word-break:break-all;margin-top:8px}
+  .ssidchips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
   .foot{margin-top:20px;font-size:9px;letter-spacing:1px;color:var(--micro);text-transform:uppercase;line-height:1.8}
 </style>
 </head>
 <body>
 <div class="wrap">
   <div class="hd"><div class="dot"></div><h1>WIFI CAPTURE</h1></div>
-  <div class="sub">dev console · bridge-01 · soc/wifi · public door</div>
+  <div class="sub">dev console · bridge-01 · WG-only · scan → target → technique → capture</div>
 
   <div class="keyrow">
-    <input id="key" type="password" placeholder="BRIDGE_API_KEY (backend/.env)" autocomplete="off">
+    <input id="key" type="password" placeholder="BRIDGE_API_KEY (only needed outside WG)" autocomplete="off">
     <button class="pill on" id="loadCards" style="border-radius:8px">LOAD</button>
   </div>
 
@@ -100,26 +104,33 @@
   </div>
 
   <div class="card" id="cardsCard">
-    <div class="c-head"><div class="c-title">WIFI CARDS</div><button class="pill" id="reload">REFRESH</button></div>
-    <div id="cards"><div class="kv">Paste the API key and press LOAD.</div></div>
+    <div class="c-head"><div class="c-title">1 · WIFI CARD</div><button class="pill" id="reload">REFRESH</button></div>
+    <div id="cards"><div class="kv">Press LOAD to list bridge-01's radios.</div></div>
   </div>
 
-  <div class="card">
-    <div class="c-head"><div class="c-title">TECHNIQUE</div></div>
+  <div class="card" id="scanCard" style="display:none">
+    <div class="c-head"><div class="c-title">2 · ACCESS POINTS</div><button class="pill" id="scanBtn">SCAN</button></div>
+    <div id="aps"><div class="kv">Select a card, then SCAN for nearby APs.</div></div>
+  </div>
+
+  <div class="card" id="techCard" style="display:none">
+    <div class="c-head"><div class="c-title">3 · TECHNIQUE</div><div id="targetChip"></div></div>
     <div class="pills" id="pills">
       <button class="pill on" data-mode="passive">PASSIVE</button>
       <button class="pill" data-mode="reauth">REAUTH</button>
-      <button class="pill warn" data-mode="deauth">DEAUTH</button>
+      <button class="pill red" data-mode="deauth">DEAUTH</button>
+      <button class="pill red" data-mode="deauth_all">DEAUTH ALL</button>
     </div>
     <div class="grid2" style="margin-top:12px">
       <div class="fld"><label>CHANNEL</label><input id="chan" value="6a" placeholder="6a"></div>
-      <div class="fld"><label>SECONDS (≤120)</label><input id="secs" value="45" type="number" min="10" max="120"></div>
+      <div class="fld" id="secsFld"><label>SECONDS (≤120)</label><input id="secs" value="45" type="number" min="10" max="120"></div>
+      <div class="fld" id="chansFld" style="display:none"><label>CHANNELS (SWEEP)</label><input id="chans" value="1,6,11"></div>
     </div>
-    <div id="deauthFlds" style="display:none;margin-top:10px">
-      <div class="fld"><label>BSSID</label><input id="bssid" placeholder="AA:BB:CC:DD:EE:FF"></div>
-      <div class="fld" style="margin-top:8px"><label>ENGAGEMENT ID (scope must name BSSID/SSID)</label><input id="eng" placeholder="e.g. SKYLINE-SOC-2026-150"></div>
-      <div class="note">SERVER GATE: engagement scope must NAME this bssid/ssid — readable owner-signed scope or client SOW</div>
+    <div id="targetFlds" style="margin-top:10px">
+      <div class="fld"><label>BSSID (TARGET)</label><input id="bssid" placeholder="auto-filled from AP select"></div>
+      <div class="fld" style="margin-top:8px"><label>ENGAGEMENT ID (required for deauth)</label><input id="eng" placeholder="e.g. SKYLINE-SOC-2026-150"></div>
     </div>
+    <div class="note" id="modeNote"></div>
     <button class="run" id="run" disabled>RUN CAPTURE</button>
     <div id="state" class="kv" style="margin-top:10px"></div>
   </div>
@@ -127,6 +138,7 @@
   <div class="card ok" id="verdict" style="display:none">
     <div class="c-label">VERDICT</div>
     <div class="verdict ok" id="vtext">◉ HANDSHAKE CAPTURED</div>
+    <div class="ssidchips" id="ssids"></div>
     <div class="stats">
       <div class="stat"><div class="n" id="stHash">0</div><div class="l">HASHES</div></div>
       <div class="stat"><div class="n" id="stEapol">0</div><div class="l">EAPOL</div></div>
@@ -142,8 +154,8 @@
     <div class="kv" id="edetail"></div>
   </div>
 
-  <div class="foot">gates: lifeline card locked · deauth scope-gated · reauth lab-only (restarts our OZZU-TEST client)<br>
-  public door read-timeout 300s → keep capture ≤120s · hash output = mode-22000 (.16800) → crack-verdict.sh</div>
+  <div class="foot">flow: card → scan APs → pick AP → technique · attribution: every .16800 hash line carries its own AP SSID — verdict lists each network the capture caught<br>
+  gates: lifeline card locked · deauth needs engagement scope + aircrack-ng on bridge-01 (501 until installed) · reauth = lab-only (restarts our OZZU-TEST client)</div>
 </div>
 
 <script>
@@ -151,12 +163,18 @@
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
 const KEY = "ozzu-dev-wifi-key";
-let ifaces = [], mode = "passive", running = false;
+// WG-direct serving (:3333) has no /bridge prefix; the nginx door does. This is
+// the "wifi card not found" fix — the old page always prefixed /bridge.
+const API_BASE = location.pathname.startsWith("/bridge") ? "/bridge" : "";
+let ifaces = [], aps = [], mode = "passive", target = null, running = false;
 
 const key = () => $("key").value.trim();
 const saveKey = () => { try { localStorage.setItem(KEY, key()); } catch(e){} };
 $("key").value = (() => { try { return localStorage.getItem(KEY) || ""; } catch(e){ return ""; } })();
 $("key").addEventListener("change", saveKey);
+
+// keyless works over WG/LAN — load the radio list immediately on open
+loadCards();
 
 const ROLE_CHIP = { attack: ["ATTACK","attack"], lab: ["LAB","lab"], lifeline: ["LIFELINE","life"], other: ["RADIO",""] };
 const ROLE_SUB  = { attack: "RTL8812AU — capture card", lab: "hwsim — OZZU-TEST lab", lifeline: "CONNECTIVITY CARD — NEVER CAPTURED (MGMT LIFELINE)", other: "unclassified" };
@@ -166,7 +184,7 @@ async function api(path, opts = {}) {
   const h = { "Content-Type": "application/json" };
   if (k) h.Authorization = "Bearer " + k;   // keyless works on WG/LAN; key needed only elsewhere
   opts.headers = Object.assign(h, opts.headers || {});
-  const res = await fetch("/bridge" + path, opts);
+  const res = await fetch(API_BASE + path, opts);
   let body = null;
   try { body = await res.json(); } catch(e){}
   if (!res.ok) {
@@ -179,18 +197,25 @@ async function api(path, opts = {}) {
   return body;
 }
 
+function selectedIface() {
+  return (localStorage.getItem("ozzu-dev-wifi-iface") || "").trim();
+}
+
 function renderCards() {
   const el = $("cards");
   if (!ifaces.length) { el.innerHTML = '<div class="kv">No interfaces returned.</div>'; return; }
   const list = ifaces.filter(i => i.capturable !== false || i.role === "lifeline").sort((a,b) =>
     (a.role==="lifeline"?1:0) - (b.role==="lifeline"?1:0) || (b.role==="attack") - (a.role==="attack"));
-  const sel = ifaces.find(i => i.role === "attack") || ifaces.find(i => i.role === "lab") || null;
-  if (sel && !document.querySelector(".row.sel")) localStorage.setItem("ozzu-dev-wifi-iface", sel.name);
-  const cur = localStorage.getItem("ozzu-dev-wifi-iface");
+  const cur = selectedIface();
+  if (!cur) {
+    const sel = ifaces.find(i => i.role === "attack") || ifaces.find(i => i.role === "lab");
+    if (sel) localStorage.setItem("ozzu-dev-wifi-iface", sel.name);
+  }
+  const curNow = selectedIface();
   el.innerHTML = list.map(i => {
     const [chipTxt, chipCls] = ROLE_CHIP[i.role] || ROLE_CHIP.other;
     const dis = i.role === "lifeline";
-    const isSel = !dis && i.name === cur;
+    const isSel = !dis && i.name === curNow;
     const typ = i.type || "?";
     return '<div class="row ' + (dis?"dis":"") + (isSel?" sel":"") + '" data-name="' + esc(i.name) + '">'
       + '<div><div class="name">' + esc(i.name) + '</div><div class="meta">' + esc(i.mac) + ' · ' + esc(typ) + (i.channel ? ' · ch ' + esc(i.channel) : '') + '</div></div>'
@@ -200,10 +225,16 @@ function renderCards() {
     localStorage.setItem("ozzu-dev-wifi-iface", r.dataset.name);
     el.querySelectorAll(".row").forEach(x => x.classList.remove("sel"));
     r.classList.add("sel");
-    $("run").disabled = false;
+    target = null; aps = [];
+    renderTarget();
+    $("scanCard").style.display = "block";
+    $("techCard").style.display = "block";
+    $("aps").innerHTML = '<div class="kv">Card selected — press SCAN to survey APs.</div>';
+    $("run").disabled = true;
   });
-  if (cur && !list.find(i => i.name === cur)) $("run").disabled = true;
-  else $("run").disabled = !cur;
+  $("scanCard").style.display = "block";
+  $("techCard").style.display = "block";
+  $("run").disabled = !ifaces.find(i => i.name === curNow && i.capturable !== false);
 }
 
 async function loadCards() {
@@ -220,28 +251,97 @@ async function loadCards() {
 $("loadCards").onclick = loadCards;
 $("reload").onclick = loadCards;
 
+// ── scan ──
+async function scanAps() {
+  const iface = selectedIface();
+  if (!iface) return;
+  const el = $("aps");
+  $("scanBtn").disabled = true;
+  el.innerHTML = '<div class="kv">Scanning with ' + esc(iface) + ' (iw scan, ~10s)…</div>';
+  try {
+    const d = await api("/soc/wifi/scan", { method: "POST", body: JSON.stringify({ iface }) });
+    aps = d.aps || [];
+    renderAps();
+  } catch(e) {
+    el.innerHTML = '<div class="kv">' + esc(e.message) + '</div>';
+  } finally {
+    $("scanBtn").disabled = false;
+  }
+}
+$("scanBtn").onclick = scanAps;
+
+function renderAps() {
+  const el = $("aps");
+  if (!aps.length) { el.innerHTML = '<div class="kv">No APs seen. Try the ATTACK card (the lab radios only see the simulated OZZU-TEST AP).</div>'; return; }
+  el.innerHTML = aps.map(a => {
+    const isSel = target && target.bssid === a.bssid;
+    return '<div class="row' + (isSel ? " sel" : "") + '" data-bssid="' + esc(a.bssid) + '">'
+      + '<div><div class="name">' + esc(a.ssid || "‹hidden›") + '</div><div class="meta">' + esc(a.bssid) + ' · ch ' + esc(a.channel ?? "?") + ' · ' + esc(a.signal ?? "?") + ' dBm</div></div>'
+      + '<div class="right">' + (a.rsn ? '<div class="chip rsn">RSN</div>' : '<div class="chip">OPEN</div>') + '</div></div>';
+  }).join("");
+  el.querySelectorAll(".row").forEach(r => r.onclick = () => {
+    const bssid = r.dataset.bssid;
+    const a = aps.find(x => x.bssid === bssid);
+    target = a;
+    renderAps();
+    renderTarget();
+  });
+}
+
+function renderTarget() {
+  const chip = $("targetChip");
+  if (target) {
+    chip.innerHTML = '<div class="chip sel">TARGET ' + esc(target.ssid || "‹hidden›") + '</div>';
+    $("bssid").value = target.bssid;
+    $("chan").value = target.channel ? String(target.channel) : $("chan").value;
+  } else {
+    chip.innerHTML = '<div class="chip">NO AP SELECTED</div>';
+  }
+  modeNote();
+}
+
+// ── technique ──
+const MODE_NOTES = {
+  passive:   "PASSIVE: listen on this channel — captures handshakes of whatever (re)connects. No AP selected = capture everything heard on the channel.",
+  reauth:    "REAUTH: lab-only — restarts OUR OZZU-TEST client on wlan1 to force a fresh handshake. Only works when a lab card is selected.",
+  deauth:    "DEAUTH: targeted — kicks clients off the selected AP to force reconnects. SERVER GATE: engagement scope must NAME this bssid/ssid + aircrack-ng on bridge-01.",
+  deauth_all: "DEAUTH ALL: broadcast deauth sweeping the channel list, collecting EVERY handshake heard — each tagged with its own SSID in the verdict. SERVER GATE: engagement scope + aircrack-ng.",
+};
+function modeNote() {
+  $("modeNote").textContent = MODE_NOTES[mode] || "";
+  $("run").className = "run" + ((mode === "deauth" || mode === "deauth_all") ? " danger" : "");
+}
 document.querySelectorAll(".pill[data-mode]").forEach(p => p.onclick = () => {
   mode = p.dataset.mode;
   document.querySelectorAll(".pill[data-mode]").forEach(x => x.classList.remove("on"));
   p.classList.add("on");
-  $("deauthFlds").style.display = mode === "deauth" ? "block" : "none";
+  const isAll = mode === "deauth_all";
+  $("targetFlds").style.display = (mode === "deauth" || isAll) ? "block" : "none";
+  $("chansFld").style.display = isAll ? "block" : "none";
+  $("secsFld").style.display = isAll ? "none" : "block";
+  modeNote();
 });
 
+// ── run ──
 $("run").onclick = async () => {
   if (running) return;
-  const iface = localStorage.getItem("ozzu-dev-wifi-iface");
-  if (!iface) { return; }
+  const iface = selectedIface();
+  if (!iface) return;
   const channel = $("chan").value.trim() || "6a";
   const seconds = Math.min(120, Math.max(10, parseInt($("secs").value, 10) || 45));
   const body = { iface, channel, mode, seconds };
-  if (mode === "deauth") { body.bssid = $("bssid").value.trim(); body.engagement_id = $("eng").value.trim(); }
+  if (mode === "deauth" || mode === "deauth_all") {
+    body.bssid = $("bssid").value.trim();
+    body.engagement_id = $("eng").value.trim();
+    if (mode === "deauth_all") body.channels = $("chans").value.trim() || "1,6,11";
+  }
   running = true;
   $("run").disabled = true;
   $("run").innerHTML = '<span class="spinner"></span>CAPTURING ' + esc(channel.toUpperCase()) + ' · ' + seconds + 'S';
   $("state").innerHTML = "";
   $("verdict").style.display = "none"; $("errCard").style.display = "none";
   const ac = new AbortController();
-  const t = setTimeout(() => ac.abort(), seconds * 1000 + 150000);
+  const t = setTimeout(() => ac.abort(), (mode === "deauth_all" ? 400 : seconds) * 1000 + 150000);
   try {
     const d = await api("/soc/wifi/capture", { method: "POST", body: JSON.stringify(body), signal: ac.signal });
     $("verdict").style.display = "block";
@@ -251,9 +351,13 @@ $("run").onclick = async () => {
     $("stHash").textContent = d.hash_lines ?? 0;
     $("stEapol").textContent = d.eapol ?? 0;
     $("stPmkid").textContent = d.pmkid ?? 0;
+    const ssids = (d.ssids && d.ssids.length) ? d.ssids : (d.ssid ? [d.ssid] : []);
+    $("ssids").innerHTML = ssids.map(s =>
+      '<div class="chip attack">' + esc(s) + '</div>').join("") || "";
     $("vkv").innerHTML =
-      "<b>SSID</b> " + esc(d.ssid || "—") + "<br><b>IFACE</b> " + esc(d.iface) + " · <b>MODE</b> " + esc(d.mode) +
-      " · <b>CH</b> " + esc(d.channel) + " · <b>SECS</b> " + esc(d.seconds) +
+      "<b>IFACE</b> " + esc(d.iface) + " · <b>MODE</b> " + esc(d.mode) +
+      (d.channels ? " · <b>CH</b> " + esc(d.channels.join(",")) : " · <b>CH</b> " + esc(d.channel)) +
+      " · <b>SECS</b> " + esc(d.seconds) +
       "<br><b>DIR</b> " + esc(d.dir || "—") + "<br><b>EXIT</b> " + esc(d.exit_reason || "—");
     $("vhash").textContent = d.hash_head ? (String(d.hash_head).slice(0, 64) + (String(d.hash_head).length > 64 ? "…" : "")) : (d.convert_log || "");
   } catch(e) {
