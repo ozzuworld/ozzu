@@ -16,6 +16,7 @@
 
 const { spawn } = require("child_process");
 const fs = require("fs");
+const http = require("http");
 const path = require("path");
 
 const ATTACK_HOST = "root@10.9.0.5";          // bridge-01 metal
@@ -28,6 +29,44 @@ const LAB_IFACE = "wlan1";                    // lab client radio (hwsim)
 const VALID_CH = new Set([1,2,3,4,5,6,7,8,9,10,11,12,13,14,
   36,40,44,48,52,56,60,64,100,104,108,112,116,120,124,128,132,136,140,144,
   149,153,157,161,165,169,173,177]);
+
+// ── bettercap engine (api.rest on bridge-01, KK 2026-12-02) ──
+// The app drives bettercap through this proxy: the bettercap password stays
+// server-side (never in git — the repo is public), and the standing
+// deauth/assoc engagement gate stays enforceable in one place.
+const BETTERCAP_HOST = "10.9.0.5";
+const BETTERCAP_PORT = 8083;
+const BETTERCAP_SECRETS = "/root/.ozzu-secrets";
+const LAB_MAC_RE = /^02:00:00:00:00:/i;   // hwsim radios = our own lab (OZZU-TEST)
+const MAC_RE = /[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}/g;
+
+let bettercapAuth = null;
+try {
+  const raw = fs.readFileSync(BETTERCAP_SECRETS, "utf8");
+  const user = (raw.match(/^BETTERCAP_API_USER='([^']*)'/m) || [])[1] || process.env.BETTERCAP_API_USER || "ozzu";
+  const pass = (raw.match(/^BETTERCAP_API_PASS='([^']*)'/m) || [])[1] || process.env.BETTERCAP_API_PASS || "";
+  if (pass) bettercapAuth = "Basic " + Buffer.from(user + ":" + pass).toString("base64");
+} catch (e) {}
+
+function bettercapReq(method, pathname, body) {
+  return new Promise((resolve) => {
+    if (!bettercapAuth) return resolve({ status: 0, body: "", error: "bettercap creds missing (BETTERCAP_API_* in /root/.ozzu-secrets)" });
+    const req = http.request({
+      host: BETTERCAP_HOST, port: BETTERCAP_PORT, path: pathname, method,
+      headers: Object.assign({ Authorization: bettercapAuth },
+        body ? { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) } : {}),
+      timeout: 8000,
+    }, (res) => {
+      let data = "";
+      res.on("data", (c) => { data += c; });
+      res.on("end", () => resolve({ status: res.statusCode, body: data }));
+    });
+    req.on("timeout", () => { req.destroy(); resolve({ status: 0, body: "" }); });
+    req.on("error", (e) => resolve({ status: 0, body: String((e && e.message) || e) }));
+    if (body) req.write(body);
+    req.end();
+  });
+}
 
 function runSsh(script, timeoutMs = 240000) {
   return new Promise((resolve) => {
@@ -350,6 +389,138 @@ fi
         convert_log: kv.CONVLOG || null,
         captured: parseInt(kv.HASHLINES || "0", 10) > 0,
       });
+      return true;
+    }
+
+    // ════════════════════════════════════════════════════════════════════════
+    // BETTERCAP ENGINE (KK 2026-12-02) — the app drives bettercap's api.rest
+    //   GET  /soc/wifi/bettercap/session  — card + APs + per-AP handshake flags
+    //   GET  /soc/wifi/bettercap/events   — recent wifi events (handshake feed)
+    //   POST /soc/wifi/bettercap/cmd      — run a bettercap command (gated)
+    // GPU PIPELINE (files on the host — bettercap knows nothing about hashcat)
+    //   GET  /soc/wifi/pipeline           — pcaps/queue/verdicts/timer/log
+    //   POST /soc/wifi/pipeline/run       — kick the pipeline now
+    //   POST /soc/wifi/pipeline/timer     — enable/disable the 5-min auto ticker
+    // ════════════════════════════════════════════════════════════════════════
+
+    if (req.method === "GET" && pathname === "/soc/wifi/bettercap/session") {
+      if (!requireAuth(req, res)) return true;
+      const r = await bettercapReq("GET", "/api/session");
+      if (r.status !== 200) { sendJSON(res, 502, { error: "bettercap unreachable", detail: String(r.error || r.body || "").slice(0, 200) }); return true; }
+      let s;
+      try { s = JSON.parse(r.body); } catch (e) { sendJSON(res, 502, { error: "bettercap returned non-JSON session" }); return true; }
+      const ifc = s.interface || {};
+      const aps = ((s.wifi && s.wifi.aps) || []).map((a) => ({
+        bssid: a.mac, ssid: a.hostname || null, vendor: a.vendor || "",
+        channel: a.channel || null, frequency: a.frequency || null, rssi: a.rssi,
+        encryption: a.encryption || "OPEN", cipher: a.cipher || null, authentication: a.authentication || null,
+        clients: (a.clients || []).map((c) => ({ mac: c.mac, vendor: c.vendor || "" })),
+        handshake: Boolean(a.handshake),
+        first_seen: a.first_seen || null, last_seen: a.last_seen || null,
+      })).sort((x, y) => (y.rssi || -999) - (x.rssi || -999));
+      sendJSON(res, 200, {
+        host: "bridge-01", engine: "bettercap", version: s.version || null,
+        started_at: s.started_at || null,
+        iface: { name: ifc.hostname || null, mac: ifc.mac || null, vendor: ifc.vendor || null },
+        packets: (s.packets && s.packets.stats) || null,
+        count: aps.length, aps,
+      });
+      return true;
+    }
+
+    if (req.method === "GET" && pathname === "/soc/wifi/bettercap/events") {
+      if (!requireAuth(req, res)) return true;
+      let n = 40;
+      try { n = Math.min(200, Math.max(1, parseInt(new URL(req.url, "http://x").searchParams.get("n") || "40", 10) || 40)); } catch (e) {}
+      const r = await bettercapReq("GET", "/api/events?n=" + n);
+      if (r.status !== 200) { sendJSON(res, 502, { error: "bettercap unreachable", detail: String(r.error || r.body || "").slice(0, 200) }); return true; }
+      let evs;
+      try { evs = JSON.parse(r.body); } catch (e) { evs = []; }
+      const WIFI_TAGS = new Set(["wifi.ap.new", "wifi.ap.lost", "wifi.client.new", "wifi.client.lost", "wifi.client.handshake", "wifi.client.probe"]);
+      sendJSON(res, 200, (Array.isArray(evs) ? evs : []).filter((e) => WIFI_TAGS.has(e.tag)).map((e) => {
+        const d = e.data || {};
+        return {
+          tag: e.tag, time: e.time,
+          file: d.file || d.filename || null,
+          ap: d.ap || (d.AP && (d.AP.mac || d.AP.hostname)) || null,
+          station: d.station || null,
+          full: Boolean(d.full), half: Boolean(d.half),
+          pmkid: d.pmkid || null,
+          new_packets: d.new_packets || 0,
+        };
+      }));
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/soc/wifi/bettercap/cmd") {
+      if (!requireAuth(req, res)) return true;
+      let body;
+      try { body = await parseBody(req); } catch (e) { sendJSON(res, 400, { error: "bad body" }); return true; }
+      const cmd = String(body.cmd || "").trim();
+      if (!cmd || cmd.length > 200) { sendJSON(res, 400, { error: "cmd required (max 200 chars)" }); return true; }
+      if (!/^[a-zA-Z0-9_.:\-* ]+$/.test(cmd)) { sendJSON(res, 400, { error: "invalid command characters" }); return true; }
+
+      // deauth / assoc = active techniques on a target AP — standing bar:
+      // lab radios (02:00:00:00:00:*) are ours; anything else needs an
+      // engagement whose scope NAMES the bssid (readable owner-signed scope
+      // or client SOW). Same gate as the hcxdumptool console.
+      if (/^wifi\.(deauth|assoc)\b/.test(cmd)) {
+        const macs = cmd.match(MAC_RE) || [];
+        const apMac = macs.length >= 2 ? macs[macs.length - 1] : (macs[0] || "");
+        if (!apMac) { sendJSON(res, 400, { error: "deauth/assoc needs a bssid — wifi.deauth <bssid> | wifi.deauth <client> <bssid> | wifi.assoc <bssid>" }); return true; }
+        if (!LAB_MAC_RE.test(apMac)) {
+          const engagementId = String(body.engagement_id || "").trim();
+          if (!engagementId) {
+            sendJSON(res, 403, { error: "deauth/assoc on a third-party AP requires engagement_id (owner-signed scope or client SOW naming the bssid) — lab radios (02:00:00:00:00:*) are exempt" });
+            return true;
+          }
+          const e = await db.query(`SELECT scope FROM engagements WHERE id = $1`, [engagementId]);
+          const scopeText = JSON.stringify((e.rows[0] && e.rows[0].scope) || "").toLowerCase();
+          if (!scopeText.includes(apMac.toLowerCase())) {
+            sendJSON(res, 403, { error: "engagement scope does not name this bssid — third-party deauth/assoc needs READABLE owner-signed authorization (template: private/wifi-audit/AUTORIZACION-PLANTILLA.md)" });
+            return true;
+          }
+        }
+      }
+
+      const r = await bettercapReq("POST", "/api/session", JSON.stringify({ cmd }));
+      if (r.status !== 200) { sendJSON(res, 502, { error: "bettercap rejected the command", detail: String(r.body || "").slice(0, 300) }); return true; }
+      let out;
+      try { out = JSON.parse(r.body); } catch (e) { out = { success: false, msg: String(r.body || "").slice(0, 400) }; }
+      sendJSON(res, 200, { cmd, success: Boolean(out.success), msg: String(out.msg || out.Message || "").slice(0, 4000) });
+      return true;
+    }
+
+    if (req.method === "GET" && pathname === "/soc/wifi/pipeline") {
+      if (!requireAuth(req, res)) return true;
+      const r = await runSsh("python3 /home/gcp/ozzu/private/wifi-audit/pipeline/status.py", 20000);
+      if (!r.ok) { sendJSON(res, 502, { error: "pipeline status failed on bridge-01", detail: (r.error || r.err || r.out || "").slice(0, 300) }); return true; }
+      let out;
+      try { out = JSON.parse(r.out); } catch (e) { sendJSON(res, 502, { error: "pipeline status non-JSON", detail: r.out.slice(0, 200) }); return true; }
+      sendJSON(res, 200, out);
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/soc/wifi/pipeline/run") {
+      if (!requireAuth(req, res)) return true;
+      const r = await runSsh("systemctl start ozzu-crack.service 2>&1; echo EXIT=$?", 20000);
+      sendJSON(res, r.ok ? 200 : 502, r.ok
+        ? { started: true, detail: String(r.out || "").slice(0, 200) }
+        : { error: "failed to start the pipeline", detail: (r.err || r.out || "").slice(0, 300) });
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/soc/wifi/pipeline/timer") {
+      if (!requireAuth(req, res)) return true;
+      let body;
+      try { body = await parseBody(req); } catch (e) { sendJSON(res, 400, { error: "bad body" }); return true; }
+      const enabled = Boolean(body.enabled);
+      const r = await runSsh(enabled
+        ? "systemctl enable --now ozzu-crack.timer 2>&1; echo EXIT=$?"
+        : "systemctl disable --now ozzu-crack.timer 2>&1; echo EXIT=$?", 20000);
+      sendJSON(res, r.ok ? 200 : 502, r.ok
+        ? { enabled, detail: String(r.out || "").slice(0, 200) }
+        : { error: "timer change failed", detail: (r.err || r.out || "").slice(0, 300) });
       return true;
     }
 

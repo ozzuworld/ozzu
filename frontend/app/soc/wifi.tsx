@@ -1,12 +1,16 @@
-// soc/wifi.tsx — WiFi handshake capture console (KK ask 2026-12-01).
+// soc/wifi.tsx — WIFI CAPTURE, bettercap engine (KK 2026-12-02).
 //
-// The capture flow KK described, as a pushed screen off the SOC board:
-//   device (bridge-01) → wifi card → mode/channel/seconds → run → verdict
+// The flow KK described, driven end-to-end by bettercap's api.rest on bridge-01:
+//   DEVICE → CARD → NETWORK → TECHNIQUE (pmkid/deauth/passive) → WAIT for the
+//   4-way handshake → GPU PIPELINE (convert → vast.ai hashcat → verdicts).
 //
-// Data: GET /soc/wifi/interfaces (radios on bridge-01 metal) + POST /soc/wifi/capture.
-// GATES are enforced SERVER-SIDE (wifi.js): the lifeline card is never capturable,
-// deauth requires an engagement whose scope names the target. This screen only
-// surfaces those gates — it cannot widen them.
+// The app talks to the bridge, the bridge proxies bettercap (creds stay
+// server-side — never in the app bundle) and enforces the standing gate:
+// deauth/assoc on a third-party AP needs an engagement whose scope NAMES the
+// bssid (lab radios 02:00:00:00:00:* are exempt). This screen cannot widen it.
+//
+// Data: GET /soc/wifi/bettercap/{session,events} · POST /soc/wifi/bettercap/cmd
+//       GET /soc/wifi/pipeline · POST /soc/wifi/pipeline/{run,timer}
 //
 // Visual language: the SOC board's ventures-style cards (gray[800], hairline
 // border, left accent rail) + mono chips + uppercase micro labels.
@@ -31,57 +35,82 @@ const ACCENT = colors.accent;
 const HAIRLINE = "rgba(255,255,255,0.04)";
 const MONO = "monospace";
 
-// ── Types (mirror routes/wifi.js) ──
+// ── Types (mirror routes/wifi.js bettercap + pipeline endpoints) ──
 
-interface WifiIface {
-  name: string;
-  mac: string;
-  state: string;
-  driver: string | null;
-  type: string | null;
-  channel: number | null;
-  role: "lifeline" | "attack" | "lab" | "other";
-  capturable: boolean;
-}
-
-interface InterfacesResponse {
-  host: string;
-  lifeline_mac: string;
-  count: number;
-  interfaces: WifiIface[];
-}
-
-interface CaptureResult {
-  host: string;
-  iface: string;
-  mode: string;
-  channel: string;
-  seconds: number;
-  dir: string | null;
-  packets: string | null;
-  exit_reason: string | null;
-  hash_lines: number;
-  eapol: number;
-  pmkid: number;
+interface Ap {
+  bssid: string;
   ssid: string | null;
-  hash_head: string | null;
-  convert_log: string | null;
-  captured: boolean;
+  vendor: string;
+  channel: number | null;
+  frequency: number | null;
+  rssi: number;
+  encryption: string;
+  cipher: string | null;
+  authentication: string | null;
+  clients: { mac: string; vendor: string }[];
+  handshake: boolean;
+  first_seen: string | null;
+  last_seen: string | null;
 }
 
-const ROLE_META: Record<WifiIface["role"], { label: string; color: string }> = {
-  lifeline: { label: "LIFELINE", color: colors.warning },
-  attack: { label: "ATTACK", color: ACCENT },
-  lab: { label: "LAB", color: colors.status.in_progress },
-  other: { label: "OTHER", color: colors.gray[400] },
-};
+interface SessionResp {
+  host: string;
+  engine: string;
+  version: string | null;
+  started_at: string | null;
+  iface: { name: string | null; mac: string | null; vendor: string | null };
+  packets: { sent: number; received: number } | null;
+  count: number;
+  aps: Ap[];
+}
 
-const MODES = [
+interface BEvent {
+  tag: string;
+  time: string;
+  file: string | null;
+  ap: string | null;
+  station: string | null;
+  full: boolean;
+  half: boolean;
+  pmkid: string | null;
+  new_packets: number;
+}
+
+interface PipelineState {
+  pcaps: { file: string; ssid: string; size: number; mtime: number }[];
+  hashes: { file: string; ssid: string; size: number; mtime: number }[];
+  verdicts: { file: string; ssid: string; verdict: string }[];
+  timer_enabled: boolean;
+  timer_active: boolean;
+  instance: string;
+  log_tail: string[];
+}
+
+const TECHNIQUES = [
   { key: "passive", label: "PASSIVE" },
-  { key: "reauth", label: "REAUTH" },
+  { key: "pmkid", label: "PMKID" },
   { key: "deauth", label: "DEAUTH" },
 ] as const;
-type Mode = typeof MODES[number]["key"];
+type Technique = typeof TECHNIQUES[number]["key"];
+
+const LAB_MAC_RE = /^02:00:00:00:00:/i;
+
+function timeAgo(iso: string | null): string {
+  if (!iso) return "—";
+  const t = Date.parse(iso);
+  if (!t) return "—";
+  const s = Math.max(0, Math.floor((Date.now() - t) / 1000));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h`;
+  return `${Math.floor(s / 86400)}d`;
+}
+
+function rssiColor(rssi: number): string {
+  if (rssi >= -60) return colors.success;
+  if (rssi >= -75) return ACCENT;
+  return colors.gray[400];
+}
 
 // ── Screen ──
 
@@ -89,97 +118,141 @@ export default function WifiCaptureScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
 
-  const [ifaces, setIfaces] = useState<WifiIface[] | null>(null);
-  const [hostInfo, setHostInfo] = useState<InterfacesResponse | null>(null);
+  const [session, setSession] = useState<SessionResp | null>(null);
+  const [events, setEvents] = useState<BEvent[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
 
-  const [mode, setMode] = useState<Mode>("passive");
-  const [channel, setChannel] = useState("6a");
-  const [seconds, setSeconds] = useState("60");
-  const [bssid, setBssid] = useState("");
+  const [pipeline, setPipeline] = useState<PipelineState | null>(null);
+  const [pipeError, setPipeError] = useState<string | null>(null);
+
+  const [selected, setSelected] = useState<string | null>(null);
+  const [technique, setTechnique] = useState<Technique>("passive");
   const [engagementId, setEngagementId] = useState("");
 
-  const [running, setRunning] = useState(false);
-  const [result, setResult] = useState<CaptureResult | null>(null);
+  const [cmdRunning, setCmdRunning] = useState(false);
+  const [cmdOut, setCmdOut] = useState<string | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null); // pipeline action spinner
 
-  const abortRef = useRef<AbortController | null>(null);
-
-  const loadInterfaces = useCallback(async () => {
-    setLoadError(null);
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 20000);
-    try {
-      const res = await fetch(`${getBridgeUrl()}/soc/wifi/interfaces`, {
-        headers: getAuthHeaders(),
-        signal: ctrl.signal,
-      });
-      if (!res.ok) {
-        setLoadError(`bridge answered ${res.status} — is the wifi route deployed? (needs bridge restart)`);
-        return;
-      }
-      const data: InterfacesResponse = await res.json();
-      setHostInfo(data);
-      setIfaces(data.interfaces || []);
-      // Auto-select: the attack card first, else the first capturable radio.
-      const pick =
-        (data.interfaces || []).find((i) => i.role === "attack") ||
-        (data.interfaces || []).find((i) => i.capturable);
-      setSelected((prev) => prev || pick?.name || null);
-    } catch (e: any) {
-      if (e?.name !== "AbortError") {
-        setLoadError("bridge-01 unreachable — check WG / the bridge container");
-      }
-    } finally {
-      clearTimeout(timer);
-    }
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
   }, []);
 
+  // ── live poll: session + events (3s) ──
   useEffect(() => {
-    loadInterfaces();
-    return () => abortRef.current?.abort();
-  }, [loadInterfaces]);
+    let dead = false;
+    const tick = async () => {
+      try {
+        const [sr, er] = await Promise.all([
+          fetch(`${getBridgeUrl()}/soc/wifi/bettercap/session`, { headers: getAuthHeaders() }),
+          fetch(`${getBridgeUrl()}/soc/wifi/bettercap/events?n=40`, { headers: getAuthHeaders() }),
+        ]);
+        if (dead) return;
+        if (sr.ok) {
+          const d: SessionResp = await sr.json();
+          setSession(d);
+          setLoadError(null);
+        } else {
+          setLoadError(`bridge answered ${sr.status} — is the bettercap route deployed? (needs bridge restart)`);
+        }
+        if (er.ok) {
+          const evs: BEvent[] = await er.json();
+          setEvents(evs);
+        }
+      } catch (e: any) {
+        if (!dead && e?.name !== "AbortError") setLoadError("bridge unreachable — check WG / the bridge container");
+      }
+    };
+    tick();
+    const iv = setInterval(tick, 3000);
+    return () => { dead = true; clearInterval(iv); };
+  }, []);
 
-  const selectedIface = ifaces?.find((i) => i.name === selected) || null;
+  // ── live poll: pipeline (5s) ──
+  useEffect(() => {
+    let dead = false;
+    const tick = async () => {
+      try {
+        const r = await fetch(`${getBridgeUrl()}/soc/wifi/pipeline`, { headers: getAuthHeaders() });
+        if (dead) return;
+        if (r.ok) {
+          setPipeline(await r.json());
+          setPipeError(null);
+        } else {
+          setPipeError(`pipeline answered ${r.status}`);
+        }
+      } catch (e: any) {
+        if (!dead && e?.name !== "AbortError") setPipeError("pipeline unreachable");
+      }
+    };
+    tick();
+    const iv = setInterval(tick, 5000);
+    return () => { dead = true; clearInterval(iv); };
+  }, []);
 
-  const runCapture = useCallback(async () => {
-    if (!selectedIface) return;
-    const secs = Math.min(600, Math.max(10, parseInt(seconds, 10) || 60));
-    setRunning(true);
-    setResult(null);
+  const selAp = session?.aps.find((a) => a.bssid === selected) || null;
+  const isLabTarget = selAp ? LAB_MAC_RE.test(selAp.bssid) : false;
+
+  // handshake state for the selected AP (event feed is oldest→newest)
+  const hsEvents = events.filter((e) => e.tag === "wifi.client.handshake");
+  const selHs = [...hsEvents].reverse().find((e) => e.ap === selected) || null;
+  const captured = Boolean(selAp?.handshake) || Boolean(selHs);
+  const hsQuality = selHs
+    ? selHs.full ? "FULL" : selHs.pmkid ? "PMKID" : "HALF"
+    : selAp?.handshake ? "FULL" : null;
+  const hsFile = selHs?.file || (selAp ? `${selAp.ssid || "net"}_${selAp.bssid}.pcap` : null);
+
+  const recentCaps = [...hsEvents].reverse().filter((e) => e.file).slice(0, 4);
+
+  const runTechnique = useCallback(async () => {
+    if (!selAp) return;
+    setCmdRunning(true);
+    setCmdOut(null);
     setRunError(null);
-    const ctrl = new AbortController();
-    abortRef.current = ctrl;
-    const timer = setTimeout(() => ctrl.abort(), secs * 1000 + 150000);
+    const needGate = technique !== "passive" && !isLabTarget;
+    const cmd =
+      technique === "pmkid" ? `wifi.assoc ${selAp.bssid}`
+        : technique === "deauth" ? `wifi.deauth ${selAp.bssid}`
+          : "wifi.recon on";
     try {
-      const res = await fetch(`${getBridgeUrl()}/soc/wifi/capture`, {
+      const res = await fetch(`${getBridgeUrl()}/soc/wifi/bettercap/cmd`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...getAuthHeaders() },
-        body: JSON.stringify({
-          iface: selectedIface.name,
-          channel,
-          mode,
-          seconds: secs,
-          bssid: mode === "deauth" ? bssid : undefined,
-          engagement_id: mode === "deauth" ? engagementId : undefined,
-        }),
-        signal: ctrl.signal,
+        body: JSON.stringify({ cmd, engagement_id: needGate ? engagementId : undefined }),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setRunError(`${res.status} · ${safe(body.error, "capture failed")}${body.detail ? `\n\n${safe(body.detail)}` : ""}`);
+        setRunError(`${res.status} · ${safe(body.error, "command failed")}`);
         return;
       }
-      setResult(body as CaptureResult);
+      setCmdOut(String(body.msg || "ok").trim());
     } catch (e: any) {
-      if (e?.name === "AbortError") setRunError("capture timed out — no result returned");
-      else setRunError(`network error: ${safe(e?.message, String(e))}`);
+      setRunError(`network error: ${safe(e?.message, String(e))}`);
     } finally {
-      clearTimeout(timer);
-      setRunning(false);
+      setCmdRunning(false);
     }
-  }, [selectedIface, channel, mode, seconds, bssid, engagementId]);
+  }, [selAp, technique, isLabTarget, engagementId]);
+
+  const pipelineAction = useCallback(async (path: string, body?: object) => {
+    setBusy(path);
+    try {
+      const res = await fetch(`${getBridgeUrl()}${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) setPipeError(`${res.status} · ${safe(d.error, "failed")}`);
+    } catch (e: any) {
+      setPipeError(`network error: ${safe(e?.message, String(e))}`);
+    } finally {
+      setBusy(null);
+    }
+  }, []);
+
+  const timerOn = pipeline?.timer_enabled === true || pipeline?.timer_active === true;
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.gray[850], paddingTop: insets.top }}>
@@ -190,24 +263,52 @@ export default function WifiCaptureScreen() {
         contentContainerStyle={{ padding: 16, paddingBottom: 48 }}
         showsVerticalScrollIndicator={false}
       >
-        {/* Header — same shape as the chain screen header */}
+        {/* Header */}
         <View style={{ flexDirection: "row", alignItems: "center", gap: 12, marginBottom: 4 }}>
           <Text style={{ fontSize: 26 }}>📡</Text>
           <View style={{ flex: 1 }}>
             <Text style={{ color: colors.gray[50], fontSize: 16, fontWeight: "700" }}>WIFI CAPTURE</Text>
             <Text style={{ color: colors.gray[400], fontFamily: MONO, fontSize: 10, letterSpacing: 1, marginTop: 2 }}>
-              HANDSHAKE GRAB → .16800 VERDICT FILE
+              BETTERCAP ENGINE · BRIDGE-01 → GPU PIPELINE
             </Text>
           </View>
+          {session ? (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+              <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: colors.success }} />
+              <Text style={{ color: colors.success, fontFamily: MONO, fontSize: 9, fontWeight: "bold", letterSpacing: 1 }}>LIVE</Text>
+            </View>
+          ) : null}
         </View>
-        <Text style={{ color: colors.gray[300], fontSize: 12, lineHeight: 17, marginBottom: 20 }}>
-          Pick the card, set the technique, run. Captures land in{" "}
-          <Text style={{ fontFamily: MONO, color: colors.gray[300] }}>private/wifi-audit/evidence/captures</Text>{" "}
-          on bridge-01. Deauth is gated by engagement scope — server-side, this screen cannot widen it.
-        </Text>
 
         {/* ── DEVICE ── */}
         <MicroLabel label="DEVICE" />
+        <View
+          style={{
+            backgroundColor: colors.gray[800],
+            borderRadius: 10,
+            borderWidth: 1,
+            borderColor: HAIRLINE,
+            borderLeftWidth: 3,
+            borderLeftColor: session ? colors.success : colors.gray[600],
+            padding: 14,
+            marginBottom: 8,
+          }}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+            <Text style={{ fontSize: 20 }}>🖥️</Text>
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: colors.gray[50], fontSize: 15, fontWeight: "600" }}>
+                bridge-01 · bettercap{session?.version ? ` v${safe(session.version)}` : ""}
+              </Text>
+              <Text style={{ color: colors.gray[400], fontFamily: MONO, fontSize: 10, marginTop: 2 }}>
+                session {timeAgo(session?.started_at || null)} · {(session?.packets?.sent ?? 0).toLocaleString()} pkts sent · {session?.count ?? 0} networks
+              </Text>
+            </View>
+          </View>
+        </View>
+
+        {/* ── CARD ── */}
+        <MicroLabel label="WIFI CARD" />
         <View
           style={{
             backgroundColor: colors.gray[800],
@@ -220,24 +321,28 @@ export default function WifiCaptureScreen() {
             marginBottom: 8,
           }}
         >
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flex: 1 }}>
-              <Text style={{ fontSize: 20 }}>🖥️</Text>
+          {session?.iface?.name ? (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+              <Text style={{ fontSize: 20 }}>📶</Text>
               <View style={{ flex: 1 }}>
-                <Text style={{ color: colors.gray[50], fontSize: 15, fontWeight: "600" }}>
-                  bridge-01{hostInfo ? ` · ${safe(hostInfo.count)} radio(s)` : ""}
-                </Text>
-                <Text style={{ color: colors.gray[400], fontFamily: MONO, fontSize: 10, marginTop: 2 }}>
-                  10.9.0.5 · metal host · radios live here (cloud bridge has none)
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                  <Text style={{ color: colors.gray[50], fontFamily: MONO, fontSize: 13, fontWeight: "700" }} numberOfLines={1}>
+                    {safe(session.iface.name)}
+                  </Text>
+                  <Chip label="ENGINE CARD" color={ACCENT} />
+                </View>
+                <Text style={{ color: colors.gray[400], fontFamily: MONO, fontSize: 10, marginTop: 3 }}>
+                  {safe(session.iface.mac)} · {safe(session.iface.vendor || "RTL8812AU")} · monitor + deauth
                 </Text>
               </View>
             </View>
-            <Text style={{ color: ACCENT, fontFamily: MONO, fontSize: 10, fontWeight: "bold" }}>✓</Text>
-          </View>
+          ) : (
+            <Text style={{ color: colors.gray[400], fontFamily: MONO, fontSize: 11 }}>waiting for session…</Text>
+          )}
         </View>
 
-        {/* ── CARD ── */}
-        <MicroLabel label="WIFI CARD" />
+        {/* ── NETWORKS ── */}
+        <MicroLabel label={session ? `NETWORKS · ${session.count}` : "NETWORKS"} />
         <View
           style={{
             backgroundColor: colors.gray[800],
@@ -250,82 +355,63 @@ export default function WifiCaptureScreen() {
           {loadError ? (
             <View style={{ padding: 14 }}>
               <Text style={{ color: colors.error, fontFamily: MONO, fontSize: 11, lineHeight: 16 }}>{loadError}</Text>
-              <Pressable
-                onPress={loadInterfaces}
-                style={({ pressed }) => ({
-                  alignSelf: "flex-start",
-                  marginTop: 10,
-                  paddingHorizontal: 14,
-                  paddingVertical: 7,
-                  borderRadius: 6,
-                  backgroundColor: ACCENT + "22",
-                  borderWidth: 1,
-                  borderColor: ACCENT + "44",
-                  opacity: pressed ? 0.7 : 1,
-                })}
-              >
-                <Text style={{ color: ACCENT, fontFamily: MONO, fontSize: 10, fontWeight: "bold" }}>RETRY</Text>
-              </Pressable>
             </View>
-          ) : ifaces === null ? (
+          ) : !session ? (
             <View style={{ padding: 14, flexDirection: "row", alignItems: "center", gap: 10 }}>
               <ActivityIndicator size="small" color={ACCENT} />
-              <Text style={{ color: colors.gray[400], fontFamily: MONO, fontSize: 11 }}>SCANNING RADIOS ON BRIDGE-01…</Text>
+              <Text style={{ color: colors.gray[400], fontFamily: MONO, fontSize: 11 }}>CONNECTING TO BETTERCAP…</Text>
             </View>
-          ) : ifaces.length === 0 ? (
+          ) : session.aps.length === 0 ? (
             <View style={{ padding: 14 }}>
-              <Text style={{ color: colors.gray[400], fontFamily: MONO, fontSize: 11 }}>no radios reported</Text>
+              <Text style={{ color: colors.gray[400], fontFamily: MONO, fontSize: 11 }}>no networks yet — recon listening…</Text>
             </View>
           ) : (
-            ifaces.map((i, idx) => {
-              const meta = ROLE_META[i.role];
-              const isSel = selected === i.name;
-              const row = (
-                <>
+            session.aps.map((a, idx) => {
+              const isSel = selected === a.bssid;
+              return (
+                <Pressable
+                  key={a.bssid}
+                  onPress={() => { setSelected(a.bssid); setCmdOut(null); setRunError(null); }}
+                  style={({ pressed }) => ({
+                    flexDirection: "row",
+                    alignItems: "center",
+                    padding: 13,
+                    borderBottomWidth: idx < session.aps.length - 1 ? 1 : 0,
+                    borderBottomColor: HAIRLINE,
+                    backgroundColor: isSel ? ACCENT + "10" : "transparent",
+                    borderLeftWidth: isSel ? 3 : 0,
+                    borderLeftColor: ACCENT,
+                    opacity: pressed ? 0.8 : 1,
+                  })}
+                >
                   <View style={{ flex: 1, paddingRight: 10 }}>
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                      <Text style={{ color: isSel ? colors.gray[50] : colors.gray[300], fontFamily: MONO, fontSize: 13, fontWeight: isSel ? "700" : "400", flexShrink: 1 }} numberOfLines={1}>
-                        {safe(i.name)}
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <Text
+                        style={{ color: isSel ? colors.gray[50] : colors.gray[100], fontSize: 14, fontWeight: isSel ? "700" : "600" }}
+                        numberOfLines={1}
+                      >
+                        {safe(a.ssid || "<hidden>")}
                       </Text>
-                      <Chip label={meta.label} color={isSel ? meta.color : colors.gray[400]} />
+                      <Chip label={safe(a.encryption)} color={a.encryption === "OPEN" ? colors.warning : colors.gray[300]} />
+                      {a.handshake ? <Chip label="✓ HS" color={colors.success} /> : null}
                     </View>
                     <Text style={{ color: colors.gray[400], fontFamily: MONO, fontSize: 10, marginTop: 3 }} numberOfLines={1}>
-                      {safe(i.mac)} · {safe(i.driver, "?")}{i.type ? ` · ${safe(i.type)}` : ""}{i.channel ? ` · ch ${i.channel}` : ""}
+                      {safe(a.bssid)} · ch {a.channel ?? "?"} · {a.clients.length} client{a.clients.length === 1 ? "" : "s"}
+                      {a.authentication ? ` · ${safe(a.authentication)}` : ""}
                     </Text>
-                    {i.role === "lifeline" ? (
-                      <Text style={{ color: colors.warning, fontFamily: MONO, fontSize: 9, marginTop: 3, letterSpacing: 0.5 }}>
-                        CONNECTIVITY CARD — NEVER CAPTURED (MGMT LIFELINE)
-                      </Text>
-                    ) : null}
                   </View>
-                  <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: isSel ? meta.color : colors.gray[600] }} />
-                </>
-              );
-              const rowStyle = {
-                flexDirection: "row" as const,
-                alignItems: "center" as const,
-                padding: 14,
-                borderBottomWidth: idx < ifaces.length - 1 ? 1 : 0,
-                borderBottomColor: HAIRLINE,
-                opacity: i.capturable ? 1 : 0.55,
-              };
-              return i.capturable ? (
-                <Pressable
-                  key={i.name}
-                  onPress={() => { setSelected(i.name); setResult(null); setRunError(null); }}
-                  style={({ pressed }) => [{ ...rowStyle, backgroundColor: isSel ? ACCENT + "10" : "transparent", opacity: pressed ? 0.8 : 1 }]}
-                >
-                  {row}
+                  <View style={{ alignItems: "flex-end", gap: 3 }}>
+                    <Text style={{ color: rssiColor(a.rssi), fontFamily: MONO, fontSize: 11, fontWeight: "bold" }}>{a.rssi}</Text>
+                    <Text style={{ color: colors.gray[500], fontFamily: MONO, fontSize: 8, letterSpacing: 1 }}>DBM</Text>
+                  </View>
                 </Pressable>
-              ) : (
-                <View key={i.name} style={rowStyle}>{row}</View>
               );
             })
           )}
         </View>
 
-        {/* ── CAPTURE CONFIG ── */}
-        {selectedIface ? (
+        {/* ── TECHNIQUE ── */}
+        {selAp ? (
           <>
             <MicroLabel label="TECHNIQUE" />
             <View
@@ -335,98 +421,107 @@ export default function WifiCaptureScreen() {
                 borderWidth: 1,
                 borderColor: HAIRLINE,
                 borderLeftWidth: 3,
-                borderLeftColor: ROLE_META[selectedIface.role].color,
+                borderLeftColor: isLabTarget ? colors.status.in_progress : ACCENT,
                 padding: 14,
                 marginBottom: 8,
               }}
             >
-              <View style={{ flexDirection: "row", justifyContent: "space-between", marginBottom: 4 }}>
-                <Text style={{ color: colors.gray[50], fontFamily: MONO, fontSize: 13, fontWeight: "700" }}>{safe(selectedIface.name)}</Text>
-                <Text style={{ color: colors.gray[400], fontFamily: MONO, fontSize: 10 }}>monitor via hcxdumptool v7</Text>
+              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
+                <Text style={{ color: colors.gray[50], fontFamily: MONO, fontSize: 13, fontWeight: "700" }} numberOfLines={1}>
+                  {safe(selAp.ssid || "<hidden>")}
+                </Text>
+                <Text style={{ color: colors.gray[400], fontFamily: MONO, fontSize: 10 }} numberOfLines={1}>
+                  {safe(selAp.bssid)}
+                </Text>
               </View>
-              <Text style={{ color: colors.gray[400], fontFamily: MONO, fontSize: 10, marginBottom: 12 }}>
-                {selectedIface.role === "lab"
-                  ? "LAB RADIO — REAUTH restarts our own OZZU-TEST client"
-                  : selectedIface.role === "attack"
-                    ? "RTL8812AU — PASSIVE capture works today; DEAUTH needs aircrack-ng (KK approval)"
-                    : "capturable radio"}
-              </Text>
 
-              {/* Mode pills — same language as the SOC sub-tabs */}
               <View style={{ flexDirection: "row", gap: 6, marginBottom: 12 }}>
-                {MODES.map((m) => (
+                {TECHNIQUES.map((t) => (
                   <Pressable
-                    key={m.key}
-                    onPress={() => { setMode(m.key); setResult(null); setRunError(null); }}
+                    key={t.key}
+                    onPress={() => { setTechnique(t.key); setCmdOut(null); setRunError(null); }}
                     style={({ pressed }) => ({
                       paddingHorizontal: 14,
                       paddingVertical: 7,
                       borderRadius: 6,
-                      backgroundColor: mode === m.key ? ACCENT + "22" : "transparent",
+                      backgroundColor: technique === t.key ? ACCENT + "22" : "transparent",
                       borderWidth: 1,
-                      borderColor: mode === m.key ? ACCENT + "44" : "transparent",
+                      borderColor: technique === t.key ? ACCENT + "44" : "transparent",
                       opacity: pressed ? 0.7 : 1,
                     })}
                   >
                     <Text
                       style={{
-                        color: mode === m.key ? ACCENT : colors.gray[400],
+                        color: technique === t.key ? ACCENT : colors.gray[400],
                         fontFamily: MONO,
                         fontSize: 10,
                         fontWeight: "bold",
                         letterSpacing: 1,
                       }}
                     >
-                      {m.label}
+                      {t.label}
                     </Text>
                   </Pressable>
                 ))}
               </View>
 
-              <View style={{ flexDirection: "row", gap: 10 }}>
-                <Field label="CHANNEL" value={channel} onChange={setChannel} placeholder="6a" flex={1} />
-                <Field label="SECONDS" value={seconds} onChange={setSeconds} placeholder="60" flex={1} numeric />
-              </View>
+              <Text style={{ color: colors.gray[400], fontFamily: MONO, fontSize: 10, marginBottom: 12 }}>
+                {technique === "pmkid"
+                  ? "wifi.assoc — PMKID grab from the AP (no client needed)"
+                  : technique === "deauth"
+                    ? "wifi.deauth — kick all clients, capture the re-join 4-way"
+                    : "listen only — wait for a natural handshake (recon is on)"}
+              </Text>
 
-              {mode === "deauth" ? (
+              {technique !== "passive" && !isLabTarget ? (
                 <>
-                  <View style={{ flexDirection: "row", gap: 10, marginTop: 10 }}>
-                    <Field label="BSSID" value={bssid} onChange={setBssid} placeholder="AA:BB:CC:DD:EE:FF" flex={1.4} />
-                    <Field label="ENGAGEMENT" value={engagementId} onChange={setEngagementId} placeholder="dir_…" flex={1} />
-                  </View>
+                  <Field label="ENGAGEMENT" value={engagementId} onChange={setEngagementId} placeholder="dir_…" flex={1} />
                   <Text style={{ color: colors.warning, fontFamily: MONO, fontSize: 9, marginTop: 8, lineHeight: 13 }}>
                     SERVER GATE: engagement scope must NAME this bssid (owner-signed scope or client SOW) — otherwise 403.
                   </Text>
                 </>
               ) : null}
+              {isLabTarget ? (
+                <Text style={{ color: colors.status.in_progress, fontFamily: MONO, fontSize: 9, marginBottom: 8 }}>
+                  LAB RADIO (02:00:00:00:00:*) — OUR NETWORK, NO ENGAGEMENT NEEDED
+                </Text>
+              ) : null}
 
               <Pressable
-                onPress={runCapture}
-                disabled={running}
+                onPress={runTechnique}
+                disabled={cmdRunning}
                 style={({ pressed }) => ({
-                  marginTop: 14,
+                  marginTop: 12,
                   alignItems: "center",
                   paddingVertical: 12,
                   borderRadius: 8,
                   backgroundColor: ACCENT + "18",
                   borderWidth: 1,
                   borderColor: ACCENT + "44",
-                  opacity: pressed || running ? 0.6 : 1,
+                  opacity: pressed || cmdRunning ? 0.6 : 1,
                 })}
               >
-                {running ? (
+                {cmdRunning ? (
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
                     <ActivityIndicator size="small" color={ACCENT} />
                     <Text style={{ color: ACCENT, fontFamily: MONO, fontSize: 12, fontWeight: "bold", letterSpacing: 2 }}>
-                      CAPTURING CH {safe(channel)}…
+                      RUNNING {technique.toUpperCase()}…
                     </Text>
                   </View>
                 ) : (
                   <Text style={{ color: ACCENT, fontFamily: MONO, fontSize: 12, fontWeight: "bold", letterSpacing: 2 }}>
-                    ▶ RUN CAPTURE
+                    ▶ RUN {technique.toUpperCase()}
                   </Text>
                 )}
               </Pressable>
+
+              {cmdOut ? (
+                <View style={{ backgroundColor: colors.gray[850], borderRadius: 6, padding: 10, marginTop: 10 }}>
+                  <Text style={{ color: colors.gray[300], fontFamily: MONO, fontSize: 9, lineHeight: 13 }} numberOfLines={6}>
+                    {cmdOut}
+                  </Text>
+                </View>
+              ) : null}
             </View>
           </>
         ) : null}
@@ -446,16 +541,16 @@ export default function WifiCaptureScreen() {
             }}
           >
             <Text style={{ color: colors.error, fontFamily: MONO, fontSize: 10, fontWeight: "bold", letterSpacing: 1, marginBottom: 4 }}>
-              CAPTURE REFUSED / FAILED
+              COMMAND REFUSED / FAILED
             </Text>
             <Text style={{ color: colors.gray[200], fontFamily: MONO, fontSize: 11, lineHeight: 16 }}>{runError}</Text>
           </View>
         ) : null}
 
-        {/* ── RESULT ── */}
-        {result ? (
+        {/* ── HANDSHAKE WAIT ── */}
+        {selAp ? (
           <>
-            <MicroLabel label="VERDICT" />
+            <MicroLabel label="HANDSHAKE" />
             <View
               style={{
                 backgroundColor: colors.gray[800],
@@ -463,55 +558,223 @@ export default function WifiCaptureScreen() {
                 borderWidth: 1,
                 borderColor: HAIRLINE,
                 borderLeftWidth: 3,
-                borderLeftColor: result.captured ? colors.success : colors.warning,
+                borderLeftColor: captured ? colors.success : colors.gray[600],
                 padding: 14,
                 marginBottom: 8,
               }}
             >
-              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
                 <Text
                   style={{
-                    color: result.captured ? colors.success : colors.warning,
+                    color: captured ? colors.success : colors.gray[400],
                     fontFamily: MONO,
                     fontSize: 15,
                     fontWeight: "bold",
                     letterSpacing: 1,
                   }}
                 >
-                  {result.captured ? "◉ HANDSHAKE CAPTURED" : "○ NO HANDSHAKE"}
+                  {captured ? "◉ HANDSHAKE CAPTURED" : "○ WAITING FOR HANDSHAKE…"}
                 </Text>
-                <Text style={{ color: colors.gray[400], fontFamily: MONO, fontSize: 10 }}>
-                  {safe(result.ssid, "")} · ch {safe(result.channel)} · {safe(result.mode).toUpperCase()}
-                </Text>
+                {hsQuality ? <Chip label={hsQuality} color={captured && hsQuality !== "HALF" ? colors.success : colors.warning} /> : null}
               </View>
-
-              <View style={{ flexDirection: "row", gap: 10, marginBottom: 12 }}>
-                <StatCell label="HASHES" value={String(result.hash_lines)} color={result.captured ? colors.success : colors.gray[300]} />
-                <StatCell label="EAPOL" value={String(result.eapol)} color={colors.gray[300]} />
-                <StatCell label="PMKID" value={String(result.pmkid)} color={colors.gray[300]} />
-              </View>
-
-              {result.dir ? (
-                <Text style={{ color: colors.gray[400], fontFamily: MONO, fontSize: 9, marginBottom: 4 }} numberOfLines={1}>
-                  {safe(result.dir)}
+              {captured && hsFile ? (
+                <Text style={{ color: colors.gray[400], fontFamily: MONO, fontSize: 10, marginBottom: 4 }} numberOfLines={1}>
+                  {safe(hsFile)}
                 </Text>
               ) : null}
-              {result.hash_head ? (
-                <Text style={{ color: colors.gray[300], fontFamily: MONO, fontSize: 9, lineHeight: 13 }} numberOfLines={2}>
-                  {safe(result.hash_head).slice(0, 64)}…
+              {hsQuality === "HALF" ? (
+                <Text style={{ color: colors.warning, fontFamily: MONO, fontSize: 9, lineHeight: 13 }}>
+                  HALF = partial 4-way only — keep waiting (or deauth) for a FULL handshake; PMKID is instantly crackable.
                 </Text>
-              ) : null}
-              {!result.captured && result.exit_reason ? (
-                <Text style={{ color: colors.gray[400], fontFamily: MONO, fontSize: 9, marginTop: 6, lineHeight: 13 }} numberOfLines={2}>
-                  {safe(result.exit_reason)}
+              ) : captured ? (
+                <Text style={{ color: colors.gray[400], fontFamily: MONO, fontSize: 9, lineHeight: 13 }}>
+                  feeds the GPU pipeline below — pcap → 22000 → hashcat → verdict.
                 </Text>
-              ) : null}
+              ) : (
+                <Text style={{ color: colors.gray[500], fontFamily: MONO, fontSize: 9, lineHeight: 13 }}>
+                  this updates live from the bettercap event feed — a client must (re)connect for the 4-way.
+                </Text>
+              )}
             </View>
-            <Text style={{ color: colors.gray[400], fontFamily: MONO, fontSize: 9, marginBottom: 8, paddingHorizontal: 2 }}>
-              NEXT: run crack-verdict.sh against the .16800 on the GPU (auto: hash file → CRACKED / NOT-CRACKED / FAILED).
-            </Text>
+
+            {recentCaps.length > 0 ? (
+              <>
+                <MicroLabel label="RECENT CAPTURES" />
+                <View
+                  style={{
+                    backgroundColor: colors.gray[800],
+                    borderRadius: 10,
+                    borderWidth: 1,
+                    borderColor: HAIRLINE,
+                    marginBottom: 8,
+                  }}
+                >
+                  {recentCaps.map((e, i) => (
+                    <View
+                      key={`${e.file}-${i}`}
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        padding: 12,
+                        borderBottomWidth: i < recentCaps.length - 1 ? 1 : 0,
+                        borderBottomColor: HAIRLINE,
+                      }}
+                    >
+                      <View style={{ flex: 1, paddingRight: 10 }}>
+                        <Text style={{ color: colors.gray[200], fontFamily: MONO, fontSize: 10 }} numberOfLines={1}>
+                          {safe(e.file || e.ap || "?")}
+                        </Text>
+                        <Text style={{ color: colors.gray[500], fontFamily: MONO, fontSize: 9, marginTop: 2 }}>
+                          {safe(e.ap)} · {timeAgo(e.time)}
+                        </Text>
+                      </View>
+                      <Chip label={e.full ? "FULL" : e.pmkid ? "PMKID" : "HALF"} color={e.full || e.pmkid ? colors.success : colors.warning} />
+                    </View>
+                  ))}
+                </View>
+              </>
+            ) : null}
           </>
         ) : null}
+
+        {/* ── GPU PIPELINE ── */}
+        <MicroLabel label="GPU PIPELINE" />
+        <View
+          style={{
+            backgroundColor: colors.gray[800],
+            borderRadius: 10,
+            borderWidth: 1,
+            borderColor: HAIRLINE,
+            borderLeftWidth: 3,
+            borderLeftColor: timerOn ? colors.success : colors.gray[600],
+            padding: 14,
+            marginBottom: 8,
+          }}
+        >
+          <View style={{ flexDirection: "row", gap: 10, marginBottom: 12 }}>
+            <StatCell label="PCAPS" value={String(pipeline?.pcaps.length ?? "…")} color={colors.gray[50]} />
+            <StatCell label="QUEUED" value={String(pipeline?.hashes.length ?? "…")} color={colors.gray[300]} />
+            <StatCell label="VERDICTS" value={String(pipeline?.verdicts.length ?? "…")} color={ACCENT} />
+          </View>
+
+          {/* AUTO toggle — the 5-min timer (convert + GPU dispatch, no app needed) */}
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              marginBottom: 12,
+            }}
+          >
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1 }}>
+              <Text style={{ color: colors.gray[200], fontFamily: MONO, fontSize: 10, fontWeight: "bold", letterSpacing: 1 }}>
+                AUTO CRACK
+              </Text>
+              <Chip label={timerOn ? "ON · 5MIN" : "OFF"} color={timerOn ? colors.success : colors.gray[500]} />
+              {pipeline?.instance ? <Chip label={`GPU #${safe(pipeline.instance)}`} color={ACCENT} /> : null}
+            </View>
+            <Pressable
+              onPress={() => pipelineAction("/soc/wifi/pipeline/timer", { enabled: !timerOn })}
+              disabled={busy !== null}
+              style={({ pressed }) => ({
+                paddingHorizontal: 14,
+                paddingVertical: 8,
+                borderRadius: 6,
+                backgroundColor: timerOn ? colors.error + "22" : colors.success + "22",
+                borderWidth: 1,
+                borderColor: timerOn ? colors.error + "44" : colors.success + "44",
+                opacity: pressed || busy !== null ? 0.6 : 1,
+              })}
+            >
+              <Text
+                style={{
+                  color: timerOn ? colors.error : colors.success,
+                  fontFamily: MONO,
+                  fontSize: 10,
+                  fontWeight: "bold",
+                  letterSpacing: 1,
+                }}
+              >
+                {busy === "/soc/wifi/pipeline/timer" ? "…" : timerOn ? "DISABLE" : "ENABLE"}
+              </Text>
+            </Pressable>
+          </View>
+
+          <Pressable
+            onPress={() => pipelineAction("/soc/wifi/pipeline/run")}
+            disabled={busy !== null}
+            style={({ pressed }) => ({
+              alignItems: "center",
+              paddingVertical: 11,
+              borderRadius: 8,
+              backgroundColor: ACCENT + "18",
+              borderWidth: 1,
+              borderColor: ACCENT + "44",
+              marginBottom: 12,
+              opacity: pressed || busy !== null ? 0.6 : 1,
+            })}
+          >
+            <Text style={{ color: ACCENT, fontFamily: MONO, fontSize: 11, fontWeight: "bold", letterSpacing: 2 }}>
+              {busy === "/soc/wifi/pipeline/run" ? "STARTING…" : "▶ RUN PIPELINE NOW"}
+            </Text>
+          </Pressable>
+
+          {/* verdicts */}
+          {pipeline && pipeline.verdicts.length > 0 ? (
+            <View style={{ marginBottom: 12 }}>
+              {pipeline.verdicts.map((v) => {
+                const cracked = v.verdict.startsWith("CRACKED:");
+                const failed = v.verdict.startsWith("FAILED");
+                return (
+                  <View
+                    key={v.file}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      paddingVertical: 8,
+                      borderBottomWidth: 1,
+                      borderBottomColor: HAIRLINE,
+                    }}
+                  >
+                    <Text style={{ color: colors.gray[200], fontFamily: MONO, fontSize: 10, flex: 1, paddingRight: 8 }} numberOfLines={1}>
+                      {safe(v.ssid)}
+                    </Text>
+                    <Text
+                      style={{
+                        color: cracked ? colors.success : failed ? colors.warning : colors.gray[400],
+                        fontFamily: MONO,
+                        fontSize: 10,
+                        fontWeight: "bold",
+                        flex: 1.6,
+                        textAlign: "right",
+                      }}
+                      numberOfLines={1}
+                    >
+                      {cracked ? safe(v.verdict.slice("CRACKED:".length)) : safe(v.verdict)}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+          ) : null}
+
+          {/* log tail */}
+          {pipeline && pipeline.log_tail.length > 0 ? (
+            <View style={{ backgroundColor: colors.gray[850], borderRadius: 6, padding: 10 }}>
+              {pipeline.log_tail.slice(-5).map((l, i) => (
+                <Text key={i} style={{ color: colors.gray[500], fontFamily: MONO, fontSize: 8, lineHeight: 12 }} numberOfLines={1}>
+                  {safe(l)}
+                </Text>
+              ))}
+            </View>
+          ) : null}
+
+          {pipeError ? (
+            <Text style={{ color: colors.error, fontFamily: MONO, fontSize: 9, marginTop: 8 }}>{pipeError}</Text>
+          ) : null}
+        </View>
       </ScrollView>
       <StatusBar style="light" />
     </View>
@@ -560,14 +823,12 @@ function Field({
   onChange,
   placeholder,
   flex = 1,
-  numeric = false,
 }: {
   label: string;
   value: string;
   onChange: (v: string) => void;
   placeholder?: string;
   flex?: number;
-  numeric?: boolean;
 }) {
   return (
     <View style={{ flex }}>
@@ -577,7 +838,6 @@ function Field({
         onChangeText={onChange}
         placeholder={placeholder}
         placeholderTextColor={colors.gray[600]}
-        keyboardType={numeric ? "number-pad" : "default"}
         autoCapitalize="none"
         autoCorrect={false}
         style={{
