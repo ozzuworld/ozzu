@@ -115,6 +115,8 @@ longer an acting tool; acting happens terminal-direct in pipeline mode.
 <!-- Newest first. The merge_and_deploy PostToolUse hook (soc-progress-log.sh) appends a
      timestamped line here on each SOC-related merge. Manual entries welcome too. -->
 
+- 2026-12-02 — fix(soc): SOW engagement id collision — retry until the id is free
+
 - 2026-09-27 — SOC v3 record/report plane: kill-chain tables + indexer + read API + 5 MCP tools + chain-first app rebuild; acting UI removed; Android APK CI restored (dir_1790538151856).
 - 2026-09-23 — SOC audit: strip refusal-era machine, adopt pipeline mode — dir_1790188614863
 

@@ -8,7 +8,8 @@
 // server-side — never in the app bundle) and enforces the standing gate:
 // deauth/assoc on a third-party AP needs an APPROVED engagement whose scope
 // NAMES the bssid (lab radios 02:00:00:00:00:* are exempt). Approval comes
-// from the SOW flow (KK 2026-12-02, dir_1796235078463): type the client SOW,
+// from the SOW flow (KK 2026-12-02, dir_1796235078463): NO typing — the app
+// generates the SOW itself from the flow answers (selected AP + technique);
 // the app/bridge creates + autofills the engagement, you download the
 // signable doc, upload the signed copy — the upload unlocks RUN.
 //
@@ -26,7 +27,6 @@ import {
   Pressable,
   ScrollView,
   Text,
-  TextInput,
   View,
 } from "react-native";
 import { StatusBar } from "expo-status-bar";
@@ -143,8 +143,8 @@ export default function WifiCaptureScreen() {
   const [selected, setSelected] = useState<string | null>(null);
   const [technique, setTechnique] = useState<Technique>("passive");
 
-  // SOW flow state (KK 2026-12-02, dir_1796235078463)
-  const [sowText, setSowText] = useState("");
+  // SOW flow state (KK 2026-12-02, dir_1796235078463) — the app generates the
+  // SOW from the flow answers; the client never types it.
   const [sowState, setSowState] = useState<SowState | null>(null);
   const [sowBusy, setSowBusy] = useState<string | null>(null); // "gen" | "dl" | "up"
   const [sowError, setSowError] = useState<string | null>(null);
@@ -291,7 +291,7 @@ export default function WifiCaptureScreen() {
       const res = await fetch(`${getBridgeUrl()}/soc/wifi/sow`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...getAuthHeaders() },
-        body: JSON.stringify({ sow: sowText, bssid: selAp.bssid, ssid: selAp.ssid || "", technique }),
+        body: JSON.stringify({ bssid: selAp.bssid, ssid: selAp.ssid || "", technique }),
       });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -309,7 +309,7 @@ export default function WifiCaptureScreen() {
     } finally {
       setSowBusy(null);
     }
-  }, [selAp, sowText, technique]);
+  }, [selAp, technique]);
 
   const downloadSow = useCallback(async () => {
     if (!sowState) return;
@@ -606,30 +606,12 @@ export default function WifiCaptureScreen() {
                   <Text style={{ color: colors.gray[400], fontFamily: MONO, fontSize: 9, letterSpacing: 1, marginBottom: 5 }}>
                     AUTHORIZATION — SOW (CLIENT STATEMENT OF WORK)
                   </Text>
-                  <TextInput
-                    value={sowText}
-                    onChangeText={setSowText}
-                    placeholder="Describe el trabajo + cliente: quién autoriza, nombre, identificación, ubicación…"
-                    placeholderTextColor={colors.gray[600]}
-                    multiline
-                    textAlignVertical="top"
-                    style={{
-                      backgroundColor: colors.gray[850],
-                      borderWidth: 1,
-                      borderColor: colors.gray[600],
-                      borderRadius: 6,
-                      paddingHorizontal: 10,
-                      paddingVertical: 8,
-                      color: colors.gray[50],
-                      fontFamily: MONO,
-                      fontSize: 11,
-                      minHeight: 84,
-                      lineHeight: 16,
-                    }}
-                  />
+                  <Text style={{ color: colors.gray[500], fontFamily: MONO, fontSize: 10, lineHeight: 15 }}>
+                    The app generates the SOW from this selection — {selAp.ssid || "network"} · {selAp.bssid} · {technique}. Nothing to type.
+                  </Text>
                   <Pressable
                     onPress={generateSow}
-                    disabled={sowBusy !== null || sowText.trim().length < 10}
+                    disabled={sowBusy !== null}
                     style={({ pressed }) => ({
                       marginTop: 8,
                       alignItems: "center",

@@ -4,9 +4,10 @@
 //   GET  /soc/wifi/interfaces       — bridge-01 radios with roles (lifeline/attack/lab)
 //   POST /soc/wifi/capture          — run the capture (passive | reauth | deauth) + convert to .16800
 //
-// SOW FLOW (KK 2026-12-02, dir_1796235078463) — the app asks for a SOW, not a
-// directive id: it types the client statement of work, the bridge auto-creates
-// + autofills a wifi-audit engagement from the selected AP, renders a signable
+// SOW FLOW (KK 2026-12-02, dir_1796235078463) — no directive id, NO typing: the
+// app sends only the flow answers (selected AP's bssid/ssid + chosen technique)
+// and the bridge GENERATES the general SOW document itself from them, auto-creates
+// + autofills a wifi-audit engagement from the selected AP, renders the signable
 // authorization document, serves it for download, and the uploaded SIGNED copy
 // flips the engagement scoping → approved:
 //   GET  /soc/wifi/sow?bssid=          — restore authorization state for an AP
@@ -43,9 +44,10 @@ const VALID_CH = new Set([1,2,3,4,5,6,7,8,9,10,11,12,13,14,
   149,153,157,161,165,169,173,177]);
 
 // ── SOW flow (KK 2026-12-02, dir_1796235078463) ──
-// The app types the client SOW; the bridge creates/autofills the engagement
-// and renders the signable authorization document (mirrors
-// private/wifi-audit/AUTORIZACION-PLANTILLA.md + the typed SOW text).
+// NO typing: the app sends only the flow answers (bssid/ssid/technique) and the
+// bridge generates the general SOW document itself from them (mirrors
+// private/wifi-audit/AUTORIZACION-PLANTILLA.md), creates/autofills the
+// engagement, and renders the signable authorization PDF.
 const SOW_ROOT = "/home/gcp/ozzu/private/soc";
 const SOW_CLAUSES = [
   "Captura de tramas WiFi dirigida a dicha red (handshake / PMKID), incluyendo, solo si el AP lo requiere, la desconexión breve de un cliente para forzar el reautenticado.",
@@ -54,6 +56,12 @@ const SOW_CLAUSES = [
   "Verificación de seguridad del router/ONT (interfaz de administración, credenciales de fábrica documentadas) y entrega de un informe confidencial con los hallazgos.",
 ];
 const SOW_LIMITS = "No se leerán datos personales, no se modificarán configuraciones, no se interrumpirá el servicio más allá de lo indicado en el punto 1, y toda evidencia queda bajo custodia de Skyline en private/.";
+// The technique picked in the app becomes the SOW's authorized scope — the doc
+// is generated entirely from the flow answers, the client never types a thing.
+const SOW_TECHNIQUES = {
+  deauth: "Desconexión breve de clientes de la red (deauth) para capturar el handshake de re-conexión y verificar la fortaleza de la clave WPA2.",
+  assoc: "Asociación a la red para obtener el PMKID y verificar la fortaleza de la clave WPA2.",
+};
 
 function sowEngagementId() {
   return `SKYLINE-SOC-${new Date().getFullYear()}-${String(Date.now()).slice(-3)}`;
@@ -72,12 +80,12 @@ function pdfkitLib() {
 
 // Renders the signable document into <dir>/SOW-<id>.pdf (or .html fallback).
 // Resolves {file, mime}.
-function writeSowDoc(dir, id, { ssid, bssid, sow }) {
+function writeSowDoc(dir, id, { ssid, bssid, technique }) {
   fs.mkdirSync(dir, { recursive: true });
   const PDF = pdfkitLib();
   const ssidText = String(ssid || "").slice(0, 64);
   const bssidText = String(bssid || "").slice(0, 64);
-  const sowText = String(sow || "").slice(0, 4000);
+  const techniqueText = SOW_TECHNIQUES[String(technique || "")] || SOW_TECHNIQUES.deauth;
 
   if (PDF) {
     return new Promise((resolve, reject) => {
@@ -95,8 +103,8 @@ function writeSowDoc(dir, id, { ssid, bssid, sow }) {
       doc.text(`SSID (nombre de red):  ${ssidText || "________________"}`);
       doc.text(`BSSID (MAC del AP):    ${bssidText || "________________"}`);
       doc.moveDown(0.8);
-      doc.font("Helvetica-Bold").text("ALCANCE SOLICITADO (SOW — texto del cliente):");
-      doc.font("Helvetica").fontSize(10).text(sowText || "(sin texto SOW)");
+      doc.font("Helvetica-Bold").text("ALCANCE SOLICITADO (SOW — generado por la app):");
+      doc.font("Helvetica").fontSize(10).text(techniqueText);
       doc.moveDown(0.8);
       doc.font("Helvetica-Bold").fontSize(11).text("AUTORIZO a Skyline (Ozzu) a ejecutar, exclusivamente sobre la red arriba identificada:");
       doc.font("Helvetica").fontSize(10);
@@ -140,8 +148,8 @@ function writeSowDoc(dir, id, { ssid, bssid, sow }) {
   <p class="line"><b>SSID (nombre de red):</b> ${esc(ssidText || "________________")}</p>
   <p class="line"><b>BSSID (MAC del AP):</b> ${esc(bssidText || "________________")}</p>
 </div>
-<p class="line"><b>ALCANCE SOLICITADO (SOW — texto del cliente):</b></p>
-<div class="box"><pre style="white-space: pre-wrap; margin: 0; font: 11px Helvetica, Arial, sans-serif;">${esc(sowText || "(sin texto SOW)")}</pre></div>
+<p class="line"><b>ALCANCE SOLICITADO (SOW — generado por la app):</b></p>
+<div class="box"><pre style="white-space: pre-wrap; margin: 0; font: 11px Helvetica, Arial, sans-serif;">${esc(techniqueText)}</pre></div>
 <p class="line"><b>AUTORIZO</b> a Skyline (Ozzu) a ejecutar, exclusivamente sobre la red arriba identificada:</p>
 <ol>${SOW_CLAUSES.map((c) => `<li>${esc(c)}</li>`).join("")}</ol>
 <p class="line"><b>Límites:</b> ${esc(SOW_LIMITS)}</p>
@@ -356,16 +364,15 @@ echo "\$OUT" | awk '
     }
 
     // POST /soc/wifi/sow — create (or reuse) the wifi-audit engagement for
-    // this bssid and (re)render the signable document from the typed SOW.
+    // this bssid and (re)render the signable document from the flow answers
+    // (bssid/ssid/technique — the client never types the SOW).
     if (req.method === "POST" && pathname === "/soc/wifi/sow") {
       if (!requireAuth(req, res)) return true;
       let body;
       try { body = await parseBody(req); } catch (e) { sendJSON(res, 400, { error: "bad body" }); return true; }
-      const sow = String(body.sow || "").trim();
       const bssid = String(body.bssid || "").trim();
       const ssid = String(body.ssid || "").trim().slice(0, 64);
       const technique = String(body.technique || "passive").trim().slice(0, 24);
-      if (sow.length < 10) { sendJSON(res, 400, { error: "sow text too short — describe the client + the work (min 10 chars)" }); return true; }
       if (!/^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$/.test(bssid)) { sendJSON(res, 400, { error: "bssid required (AA:BB:CC:DD:EE:FF)" }); return true; }
 
       // Reuse an existing wifi-audit engagement for this bssid (the app can
@@ -391,9 +398,10 @@ echo "\$OUT" | awk '
           if (!clash.rows[0]) engagementId = candidate;
         }
         if (!engagementId) { sendJSON(res, 500, { error: "could not allocate an engagement id — retry" }); return true; }
-        // client_name = first non-empty line of the typed SOW (the client).
-        const clientName = (sow.split("\n").map((l) => l.trim()).find(Boolean) || "CLIENTE-PENDIENTE").slice(0, 120);
-        const scope = { targets: [bssid], ssid, technique, sow_text: sow.slice(0, 8000) };
+        // The client fills their name BY HAND on the signable doc — the app
+        // never asks for it and the SOW text is generated from the flow.
+        const clientName = "CLIENTE-PENDIENTE";
+        const scope = { targets: [bssid], ssid, technique };
         const downloadUrl = `/soc/wifi/sow/${engagementId}/download`;
         await db.query(`
           INSERT INTO pentest_engagements (
@@ -411,9 +419,9 @@ echo "\$OUT" | awk '
       const md = row.metadata || {};
       const signed = Boolean(md.sow && md.sow.signed);
       if (!signed) {
-        // (Re)render the document from the latest SOW text — the autofilled
-        // bssid/ssid come from the app's current selection.
-        await writeSowDoc(path.join(SOW_ROOT, engagementId), engagementId, { ssid, bssid, sow });
+        // (Re)render the document from the flow answers — the autofilled
+        // bssid/ssid/technique come from the app's current selection.
+        await writeSowDoc(path.join(SOW_ROOT, engagementId), engagementId, { ssid, bssid, technique });
         if (!row.sow_url) {
           await db.query(`UPDATE pentest_engagements SET sow_url = $1 WHERE id = $2`,
             [`/soc/wifi/sow/${engagementId}/download`, engagementId]);
@@ -449,7 +457,7 @@ echo "\$OUT" | awk '
           const d = await writeSowDoc(dir, id, {
             ssid: scope.ssid || "",
             bssid: (scope.targets || [])[0] || "",
-            sow: scope.sow_text || "",
+            technique: scope.technique || "",
           });
           file = d.file;
           mime = d.mime;
