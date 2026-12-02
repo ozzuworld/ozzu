@@ -24,7 +24,7 @@ import {
   loadSession,
 } from "./src/lib/jellyfin/storage";
 
-const DEFAULT_BRIDGE = process.env.EXPO_PUBLIC_BRIDGE_URL || "https://home.ozzu.world/bridge";
+const DEFAULT_BRIDGE = process.env.EXPO_PUBLIC_BRIDGE_URL || "https://ozzu.app/bridge";
 const UPDATE_CHECK_INTERVAL = 5 * 60 * 1000;
 
 const navTheme = {

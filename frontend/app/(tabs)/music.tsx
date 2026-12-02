@@ -24,7 +24,7 @@ import { layout, withAlpha, colors } from "../../lib/design-tokens";
 import { formatTrackTime, formatTrackDuration } from "../../lib/format";
 
 const BRIDGE_URL =
-  process.env.EXPO_PUBLIC_BRIDGE_URL || "https://home.ozzu.world/bridge";
+  process.env.EXPO_PUBLIC_BRIDGE_URL || "https://ozzu.app/bridge";
 
 const ACCENT = colors.brand.spotify;
 const BAR_COLOR = colors.spotify.textPrimary;

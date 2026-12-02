@@ -51,7 +51,7 @@
     },
     "runtimeVersion": "1.0.0",
     "updates": {
-      "url": "https://home.ozzu.world/bridge/api/manifest",
+      "url": "https://ozzu.app/bridge/api/manifest",
       "enabled": true,
       "checkAutomatically": "ON_LOAD",
       "fallbackToCacheTimeout": 5000

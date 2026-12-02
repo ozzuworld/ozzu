@@ -104,7 +104,7 @@ async function checkTrainingRecovery() {
     const sshPort = gpuDetails.sshPort || "14666";
     const cmd = `ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 -p ${sshPort} root@${sshAddr} "` +
       `pgrep -f 'run-all-datasets.sh' > /dev/null 2>&1 && echo 'ORCHESTRATOR_RUNNING' || ` +
-      `(export QDRANT_URL=http://home.ozzu.world:6333 BRIDGE_URL=http://home.ozzu.world:3333; ` +
+      `(export QDRANT_URL=http://ozzu.app:6333 BRIDGE_URL=http://ozzu.app:3333; ` +
       `nohup bash /root/run-all-datasets.sh >> /tmp/all-datasets.log 2>&1 & echo 'ORCHESTRATOR_RESTARTED')"`;
     const result = execSync(cmd, { timeout: 30000, stdio: "pipe" }).toString().trim();
     console.log(`[watchdog] Training recovery result: ${result}`);
@@ -175,7 +175,7 @@ async function checkNginx() {
       // Use the FQDN host header to get a real response
       const res = await fetchWithTimeout(url, {
         timeout: 5000,
-        headers: { Host: "home.ozzu.world" },
+        headers: { Host: "ozzu.app" },
       });
       // 301/302 redirects to HTTPS are healthy, 444 means config issue
       if (res.status < 500) {

@@ -24,7 +24,7 @@ Roughly **15 min of King Kazuma's hands-on time, ~60 min of Cipher background wo
 
 | State | Where it lives across migrations |
 |---|---|
-| DNS (`ozzu.world`) | Cloudflare ✅ (outside GCP) |
+| DNS (`ozzu.app`) | Cloudflare ✅ (outside GCP) |
 | Source code | GitHub ✅ (outside GCP) |
 | Qdrant face DB | **Rsynced between VMs during migration window** (both alive at the same time — no external storage needed) |
 | Postgres | Same — rsync during migration |
@@ -323,9 +323,9 @@ Token saved at `/root/.ssh/cloudflare_token` (600 perms). Zone + record IDs:
 
 | FQDN | Record ID | Purpose | TTL |
 |---|---|---|---|
-| `home.ozzu.world` | `5069d0fef3212f43446bf4c6b096d71d` | Bridge HTTPS (TV, dashboard) | 60 |
-| `vpn.ozzu.world` | `80075d173aee86202ad2838a65ab1848` | Legacy (was OpenVPN, decommissioned) | 60 |
-| `ozzu.world` (apex) | `9d75b460201d9f1bfee9b9fefa8fe6e0` | Marketing root | 300 |
+| `ozzu.app` | `5069d0fef3212f43446bf4c6b096d71d` | Bridge HTTPS (TV, dashboard) | 60 |
+| `vpn.ozzu.app` | `80075d173aee86202ad2838a65ab1848` | Legacy (was OpenVPN, decommissioned) | 60 |
+| `ozzu.app` (apex) | `9d75b460201d9f1bfee9b9fefa8fe6e0` | Marketing root | 300 |
 
 ```bash
 TOKEN=$(sudo cat /root/.ssh/cloudflare_token)
@@ -343,7 +343,7 @@ done
 Verify propagation (authoritative, skips resolver cache):
 
 ```bash
-for h in home.ozzu.world vpn.ozzu.world ozzu.world; do
+for h in ozzu.app vpn.ozzu.app ozzu.app; do
   printf "%-25s " "$h"
   dig +short "$h" @brynne.ns.cloudflare.com
 done
@@ -351,7 +351,7 @@ done
 
 All three should print the new IP. Until they do, your phone may still be on the old IP.
 
-**If Cloudflare token has changed:** generate new at cloudflare.com → My Profile → API Tokens → "Edit zone DNS" template → zone `ozzu.world` → save.
+**If Cloudflare token has changed:** generate new at cloudflare.com → My Profile → API Tokens → "Edit zone DNS" template → zone `ozzu.app` → save.
 
 **WireGuard clients** use static IP endpoints in their `.conf` files — update the `Endpoint` in each device's WG config to the new VM IP after DNS cutover.
 
@@ -420,7 +420,7 @@ Old project sits idle until free credits expire (Google auto-suspends).
 
 10. ~~OVPN client configs hardcoded the raw GCP IP~~ — **OpenVPN decommissioned 2026-05-02, replaced by WireGuard.** WG configs use static `Endpoint` IPs — update each device's `.conf` after migration. No `.ovpn` files to manage anymore.
 
-11. **`ozzu.world` apex record drift.** Cycle 1 Phase 7 updated only `home.ozzu.world`; the apex still pointed at the old IP. **Solution:** Phase 7's PATCH loop now hits all three records, including apex.
+11. **`ozzu.app` apex record drift.** Cycle 1 Phase 7 updated only `ozzu.app`; the apex still pointed at the old IP. **Solution:** Phase 7's PATCH loop now hits all three records, including apex.
 
 **Soft-fail observations** (didn't break the migration, worth noting):
 - `qdrant` takes 5-30 min to load 113 GB / ~200 segments. No progress logging during shard recovery — looks "stuck" but isn't (look at `docker stats qdrant` Block I/O growth).

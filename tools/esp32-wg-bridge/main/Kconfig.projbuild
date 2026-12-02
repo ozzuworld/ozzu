@@ -41,7 +41,7 @@ menu "ESP32 WG Bridge"
 
     config ESP_WG_PEER_ENDPOINT
         string "WG hub endpoint host/IP"
-        default "vpn.ozzu.world"
+        default "vpn.ozzu.app"
 
     config ESP_WG_PEER_PORT
         int "WG hub endpoint port"

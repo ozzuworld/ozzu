@@ -20,7 +20,7 @@ Primary compute — always on. All services run here via Docker. See registry §
 | postgres | 5432 | Main DB (memories, conversations, directives, finance) | ✅ running |
 | redis | 6379 | Session cache, ephemeral state | ✅ running |
 | qdrant | 6333 | Vector DB — 51M+ face embeddings | ✅ running |
-| nginx | 80/443 | SSL proxy (home.ozzu.world) | ✅ running |
+| nginx | 80/443 | SSL proxy (ozzu.app) | ✅ running |
 | anisette | 6969 | Apple auth for iOS sideloading | ✅ running |
 | face-recognition | 5555 | Face embedding + search API | ✅ running |
 | browser | 3334 | Headless browser for web tasks | ✅ running |
@@ -331,9 +331,9 @@ sudo du -sh /var/lib/docker/{overlay2,volumes,image,containers} 2>/dev/null
 | Component | Path | Purpose |
 |---|---|---|
 | Mac-identity anisette | `https://new.ani.sidestore.io` (v3 protocol) | ⚠️ Apple (2026-10-21) only accepts **Mac-identity** anisette for sign-in. Our `dadoum/anisette-v3-server` provisions **Android** → fails with `-80046` after the 2FA code. `new.ani.sidestore.io` is the working default for SideStore + AltServer-Linux-NG. Third-party (SideStore team); receives no creds/PII. |
-| `anisette` container | `127.0.0.1:6969`, nginx-proxied to `https://home.ozzu.world/anisette/` | Kept running, but NO LONGER used for SideStore/AltServer sign-in (Android identity). |
-| Bridge route | `GET /ozzu.json` → `https://home.ozzu.world/ozzu.json` | AltStore Source manifest. Reads IPA sidecar meta + `artifacts/ozzu-latest.ipa` for size/mtime. |
-| Bridge route | `GET /ozzu-latest.ipa` → `https://home.ozzu.world/ozzu-latest.ipa` | IPA binary stream. Returns 404 if no cached IPA. |
+| `anisette` container | `127.0.0.1:6969`, nginx-proxied to `https://ozzu.app/anisette/` | Kept running, but NO LONGER used for SideStore/AltServer sign-in (Android identity). |
+| Bridge route | `GET /ozzu.json` → `https://ozzu.app/ozzu.json` | AltStore Source manifest. Reads IPA sidecar meta + `artifacts/ozzu-latest.ipa` for size/mtime. |
+| Bridge route | `GET /ozzu-latest.ipa` → `https://ozzu.app/ozzu-latest.ipa` | IPA binary stream. Returns 404 if no cached IPA. |
 | Bridge route | `GET /anisette-servers.json` | SideStore anisette server list — points at `new.ani.sidestore.io` (named "Ozzu"). |
 | Bridge routes | `GET /ios-setup?t=<token>`, `GET /iphone-pairing?t=<token>` | Onboarding page (pairing import + source deep link + anisette + VPN steps) and pairing-file delivery. Token + file live in `/tmp/ozzu-bridge/` on bridge-01; preserved for re-fetch, Cipher rotates the token after setup. |
 | AltServer-Linux-NG | `/usr/local/bin/AltServer` on bridge-01 | jaakkopalvaila fork (ng-2026-11-05): signs + installs any IPA with KK's Apple ID over USB. iOS 26.4+/27 CT-signature fix + Apple sign-in fixes built in. Default anisette `new.ani.sidestore.io` (v3). |
@@ -348,7 +348,7 @@ sudo du -sh /var/lib/docker/{overlay2,volumes,image,containers} 2>/dev/null
    - `/opt/pm3/bin/pymobiledevice3 lockdown save-pair-record /tmp/ozzu-bridge/iphone-pairing.mobiledevicepairing`
    - write a random token to `/tmp/ozzu-bridge/iphone-pairing.token`
 4. Install SideStore: `/usr/local/bin/AltServer -d -u <UDID> -a <appleID> -p <pw> SideStore.ipa` — 2FA code on stdin ("Enter two factor code"). **Account-lock warning:** stop after 1-2 failed sign-ins and read the log; repeated failures lock the Apple ID. Prefer a dedicated sideload Apple ID.
-5. On the phone, open `https://home.ozzu.world/ios-setup?t=<token>` → import pairing file (iOS offers "Open in SideStore") → add source via deep link → set anisette list to `https://home.ozzu.world/anisette-servers.json` (tap "Ozzu") → enable VPN configuration.
+5. On the phone, open `https://ozzu.app/ios-setup?t=<token>` → import pairing file (iOS offers "Open in SideStore") → add source via deep link → set anisette list to `https://ozzu.app/anisette-servers.json` (tap "Ozzu") → enable VPN configuration.
 6. In SideStore: sign in with the same Apple ID → install Ozzu from the source (re-signs on-device, ~30s).
 
 ### Maintenance

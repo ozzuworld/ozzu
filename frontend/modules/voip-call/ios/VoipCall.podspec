@@ -3,7 +3,7 @@ Pod::Spec.new do |s|
   s.version        = '1.0.0'
   s.summary        = 'CallKit + SIP VoIP for Ozzu'
   s.description    = 'Native CallKit integration with SIP audio bridge to Asterisk'
-  s.homepage       = 'https://ozzu.world'
+  s.homepage       = 'https://ozzu.app'
   s.license        = 'MIT'
   s.author         = 'Ozzu'
   s.platform       = :ios, '13.0'

@@ -8,7 +8,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
-const BRIDGE_BASE = (process.env.EXPO_PUBLIC_BRIDGE_URL || "https://home.ozzu.world/bridge")
+const BRIDGE_BASE = (process.env.EXPO_PUBLIC_BRIDGE_URL || "https://ozzu.app/bridge")
   .replace(/^https/, "wss")
   .replace(/^http/, "ws");
 const BRIDGE_API_KEY = process.env.EXPO_PUBLIC_BRIDGE_API_KEY || "";

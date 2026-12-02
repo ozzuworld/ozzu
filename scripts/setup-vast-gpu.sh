@@ -117,9 +117,9 @@ if [ -n "$CUDA12_LIB" ]; then
   export LD_LIBRARY_PATH="$CUDA12_LIB:${LD_LIBRARY_PATH:-}"
 fi
 
-export QDRANT_URL="${QDRANT_URL:-https://home.ozzu.world:443}"
+export QDRANT_URL="${QDRANT_URL:-https://ozzu.app:443}"
 export QDRANT_PREFIX="${QDRANT_PREFIX:-qdrant}"
-export BRIDGE_URL="${BRIDGE_URL:-https://home.ozzu.world/bridge}"
+export BRIDGE_URL="${BRIDGE_URL:-https://ozzu.app/bridge}"
 export GPU_BATCH="${GPU_BATCH:-512}"
 
 echo "=== Pipeline Launch ==="

@@ -113,7 +113,7 @@ module.exports = function voipRoutes(ctx) {
         config: {
           appEndpoint: "ozzu-iphone",
           transport: "WSS via nginx /asterisk/ws → Asterisk :8088",
-          publicWss: "wss://home.ozzu.world/asterisk/ws",
+          publicWss: "wss://ozzu.app/asterisk/ws",
           media: "WebRTC DTLS-SRTP · ulaw (no transcode)",
           transferTarget: "PJSIP/ozzu-iphone",
           handoffPath: "Caller → GSM/SBC → Asterisk → June (screen) → transfer → iPhone app",

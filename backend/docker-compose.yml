@@ -177,7 +177,7 @@ services:
   # port 6969. No PII, no auth. Re-deployed 2026-05-16 (dir_1778958643514) —
   # previously running ad-hoc, INVENTORY had it as "✅ running" but container
   # was missing. Reachable internally as 127.0.0.1:6969; nginx exposes it as
-  # https://home.ozzu.world/anisette/ for SideStore-on-cellular.
+  # https://ozzu.app/anisette/ for SideStore-on-cellular.
   anisette:
     container_name: anisette
     image: dadoum/anisette-v3-server:latest
@@ -235,7 +235,7 @@ services:
     volumes:
       - ./asterisk/conf:/etc/asterisk
       - asterisk-data:/var/lib/asterisk
-      # letsencrypt cert (home.ozzu.world) for the SIP TLS transport (5061) so an
+      # letsencrypt cert (ozzu.app) for the SIP TLS transport (5061) so an
       # internet-facing native softphone can register with encrypted signaling.
       # Same shared volume nginx uses. (dir_1782911453601)
       - letsencrypt:/etc/letsencrypt:ro
@@ -253,7 +253,7 @@ services:
     volumes:
       - ./nginx/cloudflare.ini:/etc/cloudflare.ini:ro
       - letsencrypt:/etc/letsencrypt
-    command: certonly --dns-cloudflare --dns-cloudflare-credentials /etc/cloudflare.ini -d home.ozzu.world --non-interactive --agree-tos --email admin@ozzu.world
+    command: certonly --dns-cloudflare --dns-cloudflare-credentials /etc/cloudflare.ini -d ozzu.app --non-interactive --agree-tos --email admin@ozzu.app
 
 volumes:
   letsencrypt:

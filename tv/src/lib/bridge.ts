@@ -1,6 +1,6 @@
 // Ozzu bridge media API client — the broker lane (dir_1790443814736, P2).
 //
-// The bridge (GCP, home.ozzu.world/bridge) exposes /media/*: resolver (Prowlarr
+// The bridge (GCP, ozzu.app/bridge) exposes /media/*: resolver (Prowlarr
 // search → infoHash), broker file-pick (stremio-server on bridge-01), and
 // permanent resume markers (ozzu-postgres). Media BYTES never flow through the
 // bridge — the player streams direct from bridge-01 (LAN 192.168.1.9:11470).
@@ -10,7 +10,7 @@
 // backend/.env for local OTA exports). LAN/WG requests are allowed keyless by
 // the bridge, so an unset key only breaks the public path.
 
-const BRIDGE_URL = (process.env.EXPO_PUBLIC_BRIDGE_URL || "https://home.ozzu.world/bridge").replace(/\/+$/, "");
+const BRIDGE_URL = (process.env.EXPO_PUBLIC_BRIDGE_URL || "https://ozzu.app/bridge").replace(/\/+$/, "");
 const BRIDGE_KEY = process.env.EXPO_PUBLIC_BRIDGE_API_KEY || "";
 
 // Stream hosts (must match the bridge's MEDIA_LAN_HOST / MEDIA_WG_HOST).

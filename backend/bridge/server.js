@@ -1387,8 +1387,9 @@ function escapeJsString(str) {
 }
 
 const CORS_ALLOWED_ORIGINS = [
-  "https://home.ozzu.world",
-  "https://ozzu.world",
+  "https://ozzu.app",
+  "http://10.9.0.5:3333",
+  "http://10.9.0.1:3333",
   "http://localhost:3333",
 ];
 
@@ -1458,7 +1459,7 @@ function realClientIp(req) {
   return socketIp;
 }
 // CRITICAL (found live 2026-09-27, media deploy window): the public edge/hub nginx
-// (home.ozzu.world → 32.195.174.19) reverse-proxies /bridge/* to this bridge THROUGH
+// (ozzu.app → 32.195.174.19) reverse-proxies /bridge/* to this bridge THROUGH
 // the WireGuard mesh — every public internet request arrives with socket source
 // 10.9.0.1 (the hub's mesh IP), which TRUSTED_NETS classified as "WireGuard = no auth
 // needed". Result: the ENTIRE API (directives, /mcp, email, soc) answered keyless from
@@ -2814,7 +2815,7 @@ const INFRA_MAP =
   "\n\nINFRASTRUCTURE MAP (use with run_command tool):\n" +
   "Docker services (all network_mode: host on GCP VM 10.128.0.8):\n" +
   "- bridge: this server, port 3333, Node.js, manages Gemini sessions + device relay\n" +
-  "- nginx: reverse proxy, ports 80/443, SSL via Let's Encrypt + Cloudflare DNS, serves home.ozzu.world\n" +
+  "- nginx: reverse proxy, ports 80/443, SSL via Let's Encrypt + Cloudflare DNS, serves ozzu.app\n" +
   "- WireGuard: VPN server, UDP 51820 (replaced OpenVPN as of 2026-05-02)\n" +
   "- ozzu-postgres: PostgreSQL 16, port 5432, structured data (memories, conversations, directives, entity snapshots)\n" +
   "- ozzu-redis: Redis 7, port 6379, ephemeral state (session cache, audio stats)\n" +

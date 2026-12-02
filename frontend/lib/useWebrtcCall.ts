@@ -32,10 +32,10 @@ try {
   console.warn("[webrtc] deps failed to load:", e?.message);
 }
 
-const WSS = "wss://home.ozzu.world/asterisk/ws";
+const WSS = "wss://ozzu.app/asterisk/ws";
 const SIP_USER = "ozzu-iphone";
 const SIP_PASS = "75134ecdccb72682abe5b3af85955ebb090b";
-const SIP_DOMAIN = "home.ozzu.world";
+const SIP_DOMAIN = "ozzu.app";
 const STUN = "stun:stun.l.google.com:19302";
 
 function uuidv4(): string {

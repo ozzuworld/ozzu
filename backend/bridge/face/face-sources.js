@@ -41,7 +41,7 @@ async function browserFetch(endpoint, body, timeout = 25000) {
 function wait(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 function getPublicImageUrl(profileId) {
-  const bridgeUrl = process.env.BRIDGE_PUBLIC_URL || "https://home.ozzu.world/bridge";
+  const bridgeUrl = process.env.BRIDGE_PUBLIC_URL || "https://ozzu.app/bridge";
   return `${bridgeUrl}/osint/images/${profileId}`;
 }
 

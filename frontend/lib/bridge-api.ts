@@ -1,7 +1,7 @@
 // HTTP client for the Command Bridge server
 
 const LAN_URL =
-  process.env.EXPO_PUBLIC_BRIDGE_URL || "https://home.ozzu.world/bridge";
+  process.env.EXPO_PUBLIC_BRIDGE_URL || "https://ozzu.app/bridge";
 const PUBLIC_URL =
   process.env.EXPO_PUBLIC_BRIDGE_PUBLIC_URL || "";
 const BRIDGE_API_KEY =
@@ -39,7 +39,7 @@ export function getBridgeMode(): "lan" | "remote" {
 }
 
 /** Get auth headers. D1B: send the Bearer key whenever it is configured, NOT only
- * in "remote" mode — the app treats home.ozzu.world (the public nginx path) as
+ * in "remote" mode — the app treats ozzu.app (the public nginx path) as
  * "lan", so the mode gate meant the key was never sent on the path that actually
  * enforces auth. Sending it on LAN/WG too is harmless (the bridge only enforces
  * for public requests). No-op while EXPO_PUBLIC_BRIDGE_API_KEY is unset (current

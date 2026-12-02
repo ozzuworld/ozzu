@@ -21,7 +21,7 @@ if (!__DEV__) {
 
 // ── Crash Reporter ──
 // Sends crash reports to bridge via HTTP (works even when WS is down)
-const BRIDGE_URL = process.env.EXPO_PUBLIC_BRIDGE_URL || "https://home.ozzu.world/bridge";
+const BRIDGE_URL = process.env.EXPO_PUBLIC_BRIDGE_URL || "https://ozzu.app/bridge";
 
 function reportCrash(error: string, stack?: string | null, componentStack?: string | null, context?: string | null) {
   fetch(`${BRIDGE_URL}/api/crash-reports`, {

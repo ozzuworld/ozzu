@@ -2,7 +2,7 @@
 //
 // The TV reaches Jellyfin on bridge-01 three ways (see resolveServerUrl): LAN
 // direct at home, WG mesh (10.9.0.5:8096), or the public nginx doors from
-// anywhere — tv.ozzu.world (root, canonical) with home.ozzu.world/bridge/jellyfin
+// anywhere — tv.ozzu.app (root, canonical) with ozzu.app/bridge/jellyfin
 // as subpath fallback; both -> AWS edge -> WG -> :8096.
 // A stable deviceId is required so Jellyfin keys sessions/resume consistently.
 
@@ -13,8 +13,8 @@ import type { Api } from "@jellyfin/sdk";
 // bytes must NOT hairpin through the cloud edge when at home (data-sovereignty +
 // bandwidth). resolveServerUrl() below picks the best path per network:
 //   WG mesh:            http://10.9.0.5:8096
-//   nginx public proxy: https://tv.ozzu.world (root door, AWS edge)
-//                       https://home.ozzu.world/bridge/jellyfin (subpath fallback)
+//   nginx public proxy: https://tv.ozzu.app (root door, AWS edge)
+//                       https://ozzu.app/bridge/jellyfin (subpath fallback)
 export const DEFAULT_BASE_URL = "http://192.168.1.9:8096";
 const CLIENT_INFO = { name: "Ozzu TV", version: "1.0.0" };
 
@@ -86,8 +86,8 @@ export function authHeaders(): Record<string, string> {
 export const SERVER_CANDIDATES = [
   "http://192.168.1.9:8096", // home LAN (bridge-01)
   "http://10.9.0.5:8096", // WG mesh
-  "https://tv.ozzu.world", // public door — root domain (LIVE 2026-10-02; canonical JF layout)
-  "https://home.ozzu.world/bridge/jellyfin", // public door — subpath fallback (LIVE since 2026-09-27)
+  "https://tv.ozzu.app", // public door — root domain (LIVE 2026-10-02; canonical JF layout)
+  "https://ozzu.app/bridge/jellyfin", // public door — subpath fallback (LIVE since 2026-09-27)
 ];
 
 let _reachable = false;
@@ -115,7 +115,7 @@ export async function resolveServerUrl(first?: string | null): Promise<string | 
   // Order matters: LAN → WG → persisted override → public doors (root domain
   // first, subpath as fallback). Home devices always get the direct LAN path
   // (zero cloud hairpin, zero egress cost); remote devices fall through to the
-  // public edge (tv.ozzu.world root door live since 2026-10-02).
+  // public edge (tv.ozzu.app root door live since 2026-10-02).
   const [lan, wg, ...pubs] = SERVER_CANDIDATES;
   for (const u of [lan, wg, first, ...pubs]) {
     if (!u) continue;

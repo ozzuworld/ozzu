@@ -9,7 +9,7 @@
 // Source: dir_1778958643514. Spec: faq.altstore.io/developers/make-a-source
 //
 // Served over the WireGuard VPN (KK 2026-12-02, dir_1796222769666): the
-// ozzu.world domain is retired for this flow — the phone fetches everything
+// ozzu.app domain is retired for this flow — the phone fetches everything
 // (setup page, pairing file, source manifest, IPA) from bridge-01 directly at
 // http://10.9.0.5:3333. Still no per-request auth (the store polls the
 // manifest), but it is no longer reachable from the public internet.

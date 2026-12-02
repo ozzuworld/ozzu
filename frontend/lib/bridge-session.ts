@@ -10,7 +10,7 @@ import { getBridgeMode } from "./bridge-api";
 let cachedDeviceId: string | null = null;
 
 const LAN_WS_URL =
-  (process.env.EXPO_PUBLIC_BRIDGE_URL || "https://home.ozzu.world/bridge").replace(
+  (process.env.EXPO_PUBLIC_BRIDGE_URL || "https://ozzu.app/bridge").replace(
     /^https/,
     "wss"
   ).replace(
@@ -19,7 +19,7 @@ const LAN_WS_URL =
   ) + "/ws";
 
 const PUBLIC_BASE =
-  process.env.EXPO_PUBLIC_BRIDGE_PUBLIC_URL || "https://home.ozzu.world/bridge";
+  process.env.EXPO_PUBLIC_BRIDGE_PUBLIC_URL || "https://ozzu.app/bridge";
 const PUBLIC_WS_URL =
   PUBLIC_BASE.replace(/^https/, "wss").replace(/^http/, "ws") + "/ws";
 

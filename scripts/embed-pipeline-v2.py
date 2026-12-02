@@ -64,10 +64,10 @@ import ctypes
 import struct
 
 # ── Config (tunable via env) ──
-QDRANT_URL = os.environ.get("QDRANT_URL", "https://home.ozzu.world:443")
+QDRANT_URL = os.environ.get("QDRANT_URL", "https://ozzu.app:443")
 QDRANT_PREFIX = os.environ.get("QDRANT_PREFIX", "qdrant")
-BRIDGE_URL = os.environ.get("BRIDGE_URL", "https://home.ozzu.world/bridge")
-REMOTE_QDRANT_URL = os.environ.get("REMOTE_QDRANT_URL", "https://home.ozzu.world:443")
+BRIDGE_URL = os.environ.get("BRIDGE_URL", "https://ozzu.app/bridge")
+REMOTE_QDRANT_URL = os.environ.get("REMOTE_QDRANT_URL", "https://ozzu.app:443")
 REMOTE_QDRANT_PREFIX = os.environ.get("REMOTE_QDRANT_PREFIX", "qdrant")
 COLLECTION = "faces"
 GPU_BATCH = int(os.environ.get("GPU_BATCH", "512"))

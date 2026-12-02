@@ -3,7 +3,7 @@
   "_secrets_doc": "Secret values live in ~/.ozzu-secrets (gitignored; see infra/secrets.example for template). This file references them by env-var name only via *_secret_var fields.",
 
   "gcp": {
-    "_migration_note": "On VM/account migration: update public_ip + project_id/number + hostname + zone HERE and the DNS A-records (home.ozzu.world, vpn.ozzu.world). public_ip is a RECORD only — code and devices connect via fqdn.* below, NEVER the raw IP. Last rotation 2026-06-27 (Cycle-2: 35.222.38.140 -> 34.10.215.92).",
+    "_migration_note": "On VM/account migration: update public_ip + project_id/number + hostname + zone HERE and the DNS A-records (ozzu.app, vpn.ozzu.app). public_ip is a RECORD only — code and devices connect via fqdn.* below, NEVER the raw IP. Last rotation 2026-06-27 (Cycle-2: 35.222.38.140 -> 34.10.215.92).",
     "hostname": "instance-20260626-134353.us-central1-b.c.project-2f3f9831-d29d-4413-ba4.internal",
     "public_ip": "34.10.215.92",
     "internal_ip": "10.128.0.2",
@@ -12,9 +12,9 @@
     "project_number": "378635557503",
     "zone": "us-central1-b",
     "fqdn": {
-      "apex": "ozzu.world",
-      "bridge": "home.ozzu.world",
-      "wg": "vpn.ozzu.world"
+      "apex": "ozzu.app",
+      "bridge": "ozzu.app",
+      "wg": "vpn.ozzu.app"
     },
     "ports": {
       "bridge": 3333,
@@ -87,7 +87,7 @@
     "ktc-tv": {
       "wifi_ip": "192.168.1.18",
       "model": "KTC Challenger 4K COL 24GV1",
-      "_note": "ISP WiFi standalone, no VPN; bridge↔TV via app outbound to home.ozzu.world only"
+      "_note": "ISP WiFi standalone, no VPN; bridge↔TV via app outbound to ozzu.app only"
     }
   },
 
