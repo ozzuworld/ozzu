@@ -171,6 +171,11 @@ const BETTERCAP_PORT = 8083;
 const BETTERCAP_SECRETS = "/root/.ozzu-secrets";
 const LAB_MAC_RE = /^02:00:00:00:00:/i;   // hwsim radios = our own lab (OZZU-TEST)
 const MAC_RE = /[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}/g;
+// Own production LAN (KK 2026-12-02): deauth/assoc on C137 takes down our
+// whole network — hard-blocked before the engagement gate. Add any new
+// BSSID/SSID the router grows here.
+const PROTECTED_BSSIDS = new Set(["0a:97:98:0a:3c:84"]);
+const PROTECTED_SSIDS = new Set(["C137"]);
 
 let bettercapAuth = null;
 try {
@@ -852,6 +857,25 @@ fi
         const macs = cmd.match(MAC_RE) || [];
         const apMac = macs.length >= 2 ? macs[macs.length - 1] : (macs[0] || "");
         if (!apMac) { sendJSON(res, 400, { error: "deauth/assoc needs a bssid — wifi.deauth <bssid> | wifi.deauth <client> <bssid> | wifi.assoc <bssid>" }); return true; }
+        // Own-LAN guard (KK 2026-12-02): C137 is our production router —
+        // kicking its clients brings down the whole network. Refuse by
+        // BSSID, and by SSID in case the router has other radios.
+        const apMacNorm = apMac.toLowerCase();
+        if (PROTECTED_BSSIDS.has(apMacNorm)) {
+          sendJSON(res, 403, { error: "protected: this bssid is our own LAN (C137) — deauth/assoc refused" });
+          return true;
+        }
+        try {
+          const sr = await bettercapReq("GET", "/api/session");
+          if (sr.status === 200) {
+            const ss = JSON.parse(sr.body);
+            const ap = ((ss.wifi && ss.wifi.aps) || []).find((a) => String(a.mac || "").toLowerCase() === apMacNorm);
+            if (ap && PROTECTED_SSIDS.has(String(ap.hostname || ""))) {
+              sendJSON(res, 403, { error: "protected: this network is our own LAN (C137) — deauth/assoc refused" });
+              return true;
+            }
+          }
+        } catch (e) {}
         if (!LAB_MAC_RE.test(apMac)) {
           const engagementId = String(body.engagement_id || "").trim();
           if (!engagementId) {
