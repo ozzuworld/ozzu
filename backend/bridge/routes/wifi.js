@@ -381,7 +381,16 @@ echo "\$OUT" | awk '
       if (row) {
         engagementId = row.id;
       } else {
-        engagementId = sowEngagementId();
+        // The id scheme (last-3-ms-digits) can collide with MCP-created
+        // engagements (same scheme — hit live 2026-12-02: SKYLINE-SOC-2026-150
+        // already belonged to an internal_pentest). Retry until free.
+        engagementId = null;
+        for (let attempt = 0; attempt < 8 && !engagementId; attempt++) {
+          const candidate = sowEngagementId();
+          const clash = await db.query(`SELECT 1 FROM pentest_engagements WHERE id = $1`, [candidate]);
+          if (!clash.rows[0]) engagementId = candidate;
+        }
+        if (!engagementId) { sendJSON(res, 500, { error: "could not allocate an engagement id — retry" }); return true; }
         // client_name = first non-empty line of the typed SOW (the client).
         const clientName = (sow.split("\n").map((l) => l.trim()).find(Boolean) || "CLIENTE-PENDIENTE").slice(0, 120);
         const scope = { targets: [bssid], ssid, technique, sow_text: sow.slice(0, 8000) };
