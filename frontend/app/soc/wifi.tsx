@@ -246,7 +246,10 @@ export default function WifiCaptureScreen() {
   // handshake state for the selected AP (event feed is oldest→newest)
   const hsEvents = events.filter((e) => e.tag === "wifi.client.handshake");
   const selHs = [...hsEvents].reverse().find((e) => e.ap === selected) || null;
-  const captured = Boolean(selAp?.handshake) || Boolean(selAp?.hs) || Boolean(selHs);
+  // NOTE: bettercap's raw AP "handshake" flag is unreliable — it flips on wifi.assoc
+  // even when the capture holds nothing crackable (GEKKOP case: flag true, pcap = 2 frames,
+  // hcxpcapngtool wrote no hash). Only real handshake EVENTS count.
+  const captured = Boolean(selAp?.hs) || Boolean(selHs);
   // per-AP aggregated quality from the bridge first (full > pmkid > half),
   // event feed as fallback for the selected AP
   const hsQuality = selAp?.hs === "full" ? "FULL"
@@ -254,7 +257,7 @@ export default function WifiCaptureScreen() {
     : selAp?.hs === "half" ? "HALF"
     : selHs
       ? selHs.full ? "FULL" : selHs.pmkid ? "PMKID" : "HALF"
-      : selAp?.handshake ? "FULL" : null;
+      : null;
   const hsFile = selHs?.file || (selAp ? `${selAp.ssid || "net"}_${selAp.bssid}.pcap` : null);
 
   const recentCaps = [...hsEvents].reverse().filter((e) => e.file).slice(0, 4);
@@ -529,8 +532,7 @@ export default function WifiCaptureScreen() {
                       <Chip label={safe(a.encryption)} color={a.encryption === "OPEN" ? colors.warning : colors.gray[300]} />
                       {a.hs === "full" ? <Chip label="✓ HS FULL" color={colors.success} />
                         : a.hs === "pmkid" ? <Chip label="◇ PMKID" color={colors.success} />
-                        : a.hs === "half" ? <Chip label="~ HS HALF" color={colors.warning} />
-                        : a.handshake ? <Chip label="✓ HS" color={colors.success} /> : null}
+                        : a.hs === "half" ? <Chip label="~ HS HALF" color={colors.warning} /> : null}
                     </View>
                     <Text style={{ color: colors.gray[400], fontFamily: MONO, fontSize: 10, marginTop: 3 }} numberOfLines={1}>
                       {safe(a.bssid)} · ch {a.channel ?? "?"} · {a.clients.length} client{a.clients.length === 1 ? "" : "s"}
