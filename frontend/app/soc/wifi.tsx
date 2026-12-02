@@ -6,11 +6,16 @@
 //
 // The app talks to the bridge, the bridge proxies bettercap (creds stay
 // server-side — never in the app bundle) and enforces the standing gate:
-// deauth/assoc on a third-party AP needs an engagement whose scope NAMES the
-// bssid (lab radios 02:00:00:00:00:* are exempt). This screen cannot widen it.
+// deauth/assoc on a third-party AP needs an APPROVED engagement whose scope
+// NAMES the bssid (lab radios 02:00:00:00:00:* are exempt). Approval comes
+// from the SOW flow (KK 2026-12-02, dir_1796235078463): type the client SOW,
+// the app/bridge creates + autofills the engagement, you download the
+// signable doc, upload the signed copy — the upload unlocks RUN.
 //
 // Data: GET /soc/wifi/bettercap/{session,events} · POST /soc/wifi/bettercap/cmd
 //       GET /soc/wifi/pipeline · POST /soc/wifi/pipeline/{run,timer}
+//       SOW: GET /soc/wifi/sow?bssid= · POST /soc/wifi/sow
+//            GET /soc/wifi/sow/:id/download · POST /soc/wifi/sow/:id/upload
 //
 // Visual language: the SOC board's ventures-style cards (gray[800], hairline
 // border, left accent rail) + mono chips + uppercase micro labels.
@@ -27,6 +32,9 @@ import {
 import { StatusBar } from "expo-status-bar";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import * as FileSystem from "expo-file-system/legacy";
+import * as Sharing from "expo-sharing";
+import * as DocumentPicker from "expo-document-picker";
 import { getBridgeUrl, getAuthHeaders } from "../../lib/bridge-api";
 import { colors, withAlpha } from "../../lib/design-tokens";
 import { safe } from "../../components/soc/safe";
@@ -93,6 +101,13 @@ const TECHNIQUES = [
 ] as const;
 type Technique = typeof TECHNIQUES[number]["key"];
 
+interface SowState {
+  engagement_id: string;
+  status: string;
+  signed: boolean;
+  download_url: string;
+}
+
 const LAB_MAC_RE = /^02:00:00:00:00:/i;
 
 function timeAgo(iso: string | null): string {
@@ -127,7 +142,12 @@ export default function WifiCaptureScreen() {
 
   const [selected, setSelected] = useState<string | null>(null);
   const [technique, setTechnique] = useState<Technique>("passive");
-  const [engagementId, setEngagementId] = useState("");
+
+  // SOW flow state (KK 2026-12-02, dir_1796235078463)
+  const [sowText, setSowText] = useState("");
+  const [sowState, setSowState] = useState<SowState | null>(null);
+  const [sowBusy, setSowBusy] = useState<string | null>(null); // "gen" | "dl" | "up"
+  const [sowError, setSowError] = useState<string | null>(null);
 
   const [cmdRunning, setCmdRunning] = useState(false);
   const [cmdOut, setCmdOut] = useState<string | null>(null);
@@ -192,6 +212,33 @@ export default function WifiCaptureScreen() {
     return () => { dead = true; clearInterval(iv); };
   }, []);
 
+  // ── SOW state restore when a network is selected (best-effort) ──
+  useEffect(() => {
+    if (!selected) return;
+    let dead = false;
+    (async () => {
+      try {
+        const r = await fetch(`${getBridgeUrl()}/soc/wifi/sow?bssid=${encodeURIComponent(selected)}`, { headers: getAuthHeaders() });
+        if (dead) return;
+        const d = await r.json().catch(() => ({}));
+        if (r.ok && d.engagement_id) {
+          setSowState({
+            engagement_id: String(d.engagement_id),
+            status: String(d.status || "scoping"),
+            signed: Boolean(d.signed),
+            download_url: String(d.download_url),
+          });
+          setSowError(null);
+        } else if (r.ok) {
+          setSowState(null);
+        }
+      } catch (e: any) {
+        // silent — restore is best-effort, generation retries anyway
+      }
+    })();
+    return () => { dead = true; };
+  }, [selected]);
+
   const selAp = session?.aps.find((a) => a.bssid === selected) || null;
   const isLabTarget = selAp ? LAB_MAC_RE.test(selAp.bssid) : false;
 
@@ -220,7 +267,7 @@ export default function WifiCaptureScreen() {
       const res = await fetch(`${getBridgeUrl()}/soc/wifi/bettercap/cmd`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...getAuthHeaders() },
-        body: JSON.stringify({ cmd, engagement_id: needGate ? engagementId : undefined }),
+        body: JSON.stringify({ cmd, engagement_id: needGate ? sowState?.engagement_id || "" : undefined }),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -233,7 +280,83 @@ export default function WifiCaptureScreen() {
     } finally {
       setCmdRunning(false);
     }
-  }, [selAp, technique, isLabTarget, engagementId]);
+  }, [selAp, technique, isLabTarget, sowState]);
+
+  // ── SOW flow: generate → download → upload signed (KK 2026-12-02) ──
+  const generateSow = useCallback(async () => {
+    if (!selAp) return;
+    setSowBusy("gen");
+    setSowError(null);
+    try {
+      const res = await fetch(`${getBridgeUrl()}/soc/wifi/sow`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+        body: JSON.stringify({ sow: sowText, bssid: selAp.bssid, ssid: selAp.ssid || "", technique }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setSowError(`${res.status} · ${safe(d.error, "generation failed")}`);
+        return;
+      }
+      setSowState({
+        engagement_id: String(d.engagement_id),
+        status: String(d.status || "scoping"),
+        signed: Boolean(d.signed),
+        download_url: String(d.download_url),
+      });
+    } catch (e: any) {
+      setSowError(`network error: ${safe(e?.message, String(e))}`);
+    } finally {
+      setSowBusy(null);
+    }
+  }, [selAp, sowText, technique]);
+
+  const downloadSow = useCallback(async () => {
+    if (!sowState) return;
+    setSowBusy("dl");
+    setSowError(null);
+    try {
+      const uri = `${getBridgeUrl()}${sowState.download_url}`;
+      const dest = `${FileSystem.cacheDirectory}SOW-${sowState.engagement_id}.pdf`;
+      const dl = await FileSystem.downloadAsync(uri, dest, { headers: getAuthHeaders() });
+      if (dl.status !== 200) {
+        setSowError(`download ${dl.status} — retry GENERATE first`);
+        return;
+      }
+      await Sharing.shareAsync(dl.uri, { mimeType: "application/pdf", dialogTitle: "SOW — firmar y subir la copia" });
+    } catch (e: any) {
+      setSowError(`share failed: ${safe(e?.message, String(e))}`);
+    } finally {
+      setSowBusy(null);
+    }
+  }, [sowState]);
+
+  const uploadSignedSow = useCallback(async () => {
+    if (!sowState) return;
+    setSowBusy("up");
+    setSowError(null);
+    try {
+      const pick = await DocumentPicker.getDocumentAsync({ type: ["application/pdf", "image/*"], copyToCacheDirectory: true });
+      const asset = (pick as any).assets?.[0];
+      if ((pick as any).canceled || !asset) return;
+      const b64 = await FileSystem.readAsStringAsync(asset.uri, { encoding: FileSystem.EncodingType.Base64 });
+      const res = await fetch(`${getBridgeUrl()}${sowState.download_url.replace(/\/download$/, "/upload")}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+        body: JSON.stringify({ data: b64, filename: asset.name || "signed.jpg" }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setSowError(`${res.status} · ${safe(d.error, "upload failed")}`);
+        return;
+      }
+      setSowState({ ...sowState, signed: true, status: "approved" });
+    } catch (e: any) {
+      setSowError(`upload failed: ${safe(e?.message, String(e))}`);
+    } finally {
+      setSowBusy(null);
+    }
+  }, [sowState]);
 
   const pipelineAction = useCallback(async (path: string, body?: object) => {
     setBusy(path);
@@ -253,6 +376,11 @@ export default function WifiCaptureScreen() {
   }, []);
 
   const timerOn = pipeline?.timer_enabled === true || pipeline?.timer_active === true;
+
+  // deauth/assoc on a third-party AP: the RUN button stays locked until the
+  // signed SOW is uploaded (the bridge enforces the same gate server-side).
+  const needSow = technique !== "passive" && !isLabTarget;
+  const canRun = !needSow || Boolean(sowState?.signed);
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.gray[850], paddingTop: insets.top }}>
@@ -474,12 +602,107 @@ export default function WifiCaptureScreen() {
               </Text>
 
               {technique !== "passive" && !isLabTarget ? (
-                <>
-                  <Field label="ENGAGEMENT" value={engagementId} onChange={setEngagementId} placeholder="dir_…" flex={1} />
-                  <Text style={{ color: colors.warning, fontFamily: MONO, fontSize: 9, marginTop: 8, lineHeight: 13 }}>
-                    SERVER GATE: engagement scope must NAME this bssid (owner-signed scope or client SOW) — otherwise 403.
+                <View style={{ marginTop: 2 }}>
+                  <Text style={{ color: colors.gray[400], fontFamily: MONO, fontSize: 9, letterSpacing: 1, marginBottom: 5 }}>
+                    AUTHORIZATION — SOW (CLIENT STATEMENT OF WORK)
                   </Text>
-                </>
+                  <TextInput
+                    value={sowText}
+                    onChangeText={setSowText}
+                    placeholder="Describe el trabajo + cliente: quién autoriza, nombre, identificación, ubicación…"
+                    placeholderTextColor={colors.gray[600]}
+                    multiline
+                    textAlignVertical="top"
+                    style={{
+                      backgroundColor: colors.gray[850],
+                      borderWidth: 1,
+                      borderColor: colors.gray[600],
+                      borderRadius: 6,
+                      paddingHorizontal: 10,
+                      paddingVertical: 8,
+                      color: colors.gray[50],
+                      fontFamily: MONO,
+                      fontSize: 11,
+                      minHeight: 84,
+                      lineHeight: 16,
+                    }}
+                  />
+                  <Pressable
+                    onPress={generateSow}
+                    disabled={sowBusy !== null || sowText.trim().length < 10}
+                    style={({ pressed }) => ({
+                      marginTop: 8,
+                      alignItems: "center",
+                      paddingVertical: 10,
+                      borderRadius: 8,
+                      backgroundColor: ACCENT + "18",
+                      borderWidth: 1,
+                      borderColor: ACCENT + "44",
+                      opacity: pressed || sowBusy !== null ? 0.6 : 1,
+                    })}
+                  >
+                    <Text style={{ color: ACCENT, fontFamily: MONO, fontSize: 11, fontWeight: "bold", letterSpacing: 2 }}>
+                      {sowBusy === "gen" ? "GENERATING…" : "⚙ GENERATE SOW"}
+                    </Text>
+                  </Pressable>
+
+                  {sowState ? (
+                    <View style={{ marginTop: 10 }}>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
+                        <Chip label={sowState.signed ? "✓ SIGNED" : "PENDING SIGNATURE"} color={sowState.signed ? colors.success : colors.warning} />
+                        <Chip label={safe(sowState.engagement_id)} color={colors.gray[300]} />
+                      </View>
+                      {!sowState.signed ? (
+                        <View style={{ flexDirection: "row", gap: 8 }}>
+                          <Pressable
+                            onPress={downloadSow}
+                            disabled={sowBusy !== null}
+                            style={({ pressed }) => ({
+                              flex: 1,
+                              alignItems: "center",
+                              paddingVertical: 10,
+                              borderRadius: 8,
+                              backgroundColor: colors.gray[850],
+                              borderWidth: 1,
+                              borderColor: colors.gray[600],
+                              opacity: pressed || sowBusy !== null ? 0.6 : 1,
+                            })}
+                          >
+                            <Text style={{ color: colors.gray[100], fontFamily: MONO, fontSize: 10, fontWeight: "bold", letterSpacing: 1 }}>
+                              {sowBusy === "dl" ? "…" : "⬇ DOWNLOAD SOW"}
+                            </Text>
+                          </Pressable>
+                          <Pressable
+                            onPress={uploadSignedSow}
+                            disabled={sowBusy !== null}
+                            style={({ pressed }) => ({
+                              flex: 1,
+                              alignItems: "center",
+                              paddingVertical: 10,
+                              borderRadius: 8,
+                              backgroundColor: colors.success + "18",
+                              borderWidth: 1,
+                              borderColor: colors.success + "44",
+                              opacity: pressed || sowBusy !== null ? 0.6 : 1,
+                            })}
+                          >
+                            <Text style={{ color: colors.success, fontFamily: MONO, fontSize: 10, fontWeight: "bold", letterSpacing: 1 }}>
+                              {sowBusy === "up" ? "UPLOADING…" : "⬆ UPLOAD SIGNED"}
+                            </Text>
+                          </Pressable>
+                        </View>
+                      ) : null}
+                      <Text style={{ color: sowState.signed ? colors.success : colors.gray[500], fontFamily: MONO, fontSize: 9, marginTop: 8, lineHeight: 13 }}>
+                        {sowState.signed
+                          ? "SIGNED — the server gate is open for this bssid."
+                          : "The app autofilled the engagement (bssid/ssid above). Download the SOW, sign it, upload the signed copy — upload unlocks RUN."}
+                      </Text>
+                    </View>
+                  ) : null}
+                  {sowError ? (
+                    <Text style={{ color: colors.error, fontFamily: MONO, fontSize: 9, marginTop: 8, lineHeight: 13 }}>{sowError}</Text>
+                  ) : null}
+                </View>
               ) : null}
               {isLabTarget ? (
                 <Text style={{ color: colors.status.in_progress, fontFamily: MONO, fontSize: 9, marginBottom: 8 }}>
@@ -489,7 +712,7 @@ export default function WifiCaptureScreen() {
 
               <Pressable
                 onPress={runTechnique}
-                disabled={cmdRunning}
+                disabled={cmdRunning || !canRun}
                 style={({ pressed }) => ({
                   marginTop: 12,
                   alignItems: "center",
@@ -498,7 +721,7 @@ export default function WifiCaptureScreen() {
                   backgroundColor: ACCENT + "18",
                   borderWidth: 1,
                   borderColor: ACCENT + "44",
-                  opacity: pressed || cmdRunning ? 0.6 : 1,
+                  opacity: pressed || cmdRunning || !canRun ? 0.5 : 1,
                 })}
               >
                 {cmdRunning ? (
@@ -508,6 +731,10 @@ export default function WifiCaptureScreen() {
                       RUNNING {technique.toUpperCase()}…
                     </Text>
                   </View>
+                ) : !canRun ? (
+                  <Text style={{ color: colors.gray[500], fontFamily: MONO, fontSize: 12, fontWeight: "bold", letterSpacing: 2 }}>
+                    🔒 SIGNED SOW REQUIRED
+                  </Text>
                 ) : (
                   <Text style={{ color: ACCENT, fontFamily: MONO, fontSize: 12, fontWeight: "bold", letterSpacing: 2 }}>
                     ▶ RUN {technique.toUpperCase()}
@@ -813,45 +1040,6 @@ function Chip({ label, color }: { label: string; color: string }) {
       }}
     >
       <Text style={{ color, fontFamily: MONO, fontSize: 8, fontWeight: "bold", letterSpacing: 1 }}>{label}</Text>
-    </View>
-  );
-}
-
-function Field({
-  label,
-  value,
-  onChange,
-  placeholder,
-  flex = 1,
-}: {
-  label: string;
-  value: string;
-  onChange: (v: string) => void;
-  placeholder?: string;
-  flex?: number;
-}) {
-  return (
-    <View style={{ flex }}>
-      <Text style={{ color: colors.gray[400], fontFamily: MONO, fontSize: 9, letterSpacing: 1, marginBottom: 5 }}>{label}</Text>
-      <TextInput
-        value={value}
-        onChangeText={onChange}
-        placeholder={placeholder}
-        placeholderTextColor={colors.gray[600]}
-        autoCapitalize="none"
-        autoCorrect={false}
-        style={{
-          backgroundColor: colors.gray[850],
-          borderWidth: 1,
-          borderColor: colors.gray[600],
-          borderRadius: 6,
-          paddingHorizontal: 10,
-          paddingVertical: 8,
-          color: colors.gray[50],
-          fontFamily: MONO,
-          fontSize: 12,
-        }}
-      />
     </View>
   );
 }

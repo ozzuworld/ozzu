@@ -4,13 +4,25 @@
 //   GET  /soc/wifi/interfaces       — bridge-01 radios with roles (lifeline/attack/lab)
 //   POST /soc/wifi/capture          — run the capture (passive | reauth | deauth) + convert to .16800
 //
+// SOW FLOW (KK 2026-12-02, dir_1796235078463) — the app asks for a SOW, not a
+// directive id: it types the client statement of work, the bridge auto-creates
+// + autofills a wifi-audit engagement from the selected AP, renders a signable
+// authorization document, serves it for download, and the uploaded SIGNED copy
+// flips the engagement scoping → approved:
+//   GET  /soc/wifi/sow?bssid=          — restore authorization state for an AP
+//   POST /soc/wifi/sow                 — create/reuse the engagement + render the doc
+//   GET  /soc/wifi/sow/:id/download    — the signable doc (pdfkit PDF, HTML fallback)
+//   POST /soc/wifi/sow/:id/upload      — {data: base64} signed copy → status approved
+// Evidence lives in private/soc/<id>/ (PRINCIPLES §22 — never /tmp).
+//
 // Radios live on bridge-01 METAL (the bridge container is a cloud VM with no radios);
 // commands run there over SSH exactly like the terminal sessions do.
 //
 // GATES (server-side, standing bar 2026-12-01):
 //   - the lifeline card (wlp0s20f3 / c4:23:60:da:c6:40) is NEVER capturable
-//   - "deauth" mode requires an engagement whose scope NAMES the target bssid/ssid
-//     (third-party networks run only on readable owner-signed scope / client SOW)
+//   - "deauth" mode requires an APPROVED engagement whose scope NAMES the target
+//     bssid/ssid (third-party networks run only on readable owner-signed scope /
+//     client SOW — approved in the pipeline, or signed SOW uploaded from the app)
 //   - "reauth" mode is lab-only (restarts our own OZZU-TEST client on the hwsim radios)
 "use strict";
 
@@ -29,6 +41,118 @@ const LAB_IFACE = "wlan1";                    // lab client radio (hwsim)
 const VALID_CH = new Set([1,2,3,4,5,6,7,8,9,10,11,12,13,14,
   36,40,44,48,52,56,60,64,100,104,108,112,116,120,124,128,132,136,140,144,
   149,153,157,161,165,169,173,177]);
+
+// ── SOW flow (KK 2026-12-02, dir_1796235078463) ──
+// The app types the client SOW; the bridge creates/autofills the engagement
+// and renders the signable authorization document (mirrors
+// private/wifi-audit/AUTORIZACION-PLANTILLA.md + the typed SOW text).
+const SOW_ROOT = "/home/gcp/ozzu/private/soc";
+const SOW_CLAUSES = [
+  "Captura de tramas WiFi dirigida a dicha red (handshake / PMKID), incluyendo, solo si el AP lo requiere, la desconexión breve de un cliente para forzar el reautenticado.",
+  "Análisis offline de la clave WPA2 (wordlists / máscaras en GPU).",
+  "Asociación a la red con la clave recuperada y reconocimiento del segmento LAN (inventario de hosts, puertos y servicios), sin modificar configuración ni datos de ningún dispositivo.",
+  "Verificación de seguridad del router/ONT (interfaz de administración, credenciales de fábrica documentadas) y entrega de un informe confidencial con los hallazgos.",
+];
+const SOW_LIMITS = "No se leerán datos personales, no se modificarán configuraciones, no se interrumpirá el servicio más allá de lo indicado en el punto 1, y toda evidencia queda bajo custodia de Skyline en private/.";
+
+function sowEngagementId() {
+  return `SKYLINE-SOC-${new Date().getFullYear()}-${String(Date.now()).slice(-3)}`;
+}
+
+// pdfkit is an optional dep (installed in the bridge container; the repo
+// package.json pins it). If it is missing, the same document falls back to a
+// printable/signable HTML file — the download endpoint never 500s on the dep.
+let _pdfkit = undefined;
+function pdfkitLib() {
+  if (_pdfkit === undefined) {
+    try { _pdfkit = require("pdfkit"); } catch (e) { _pdfkit = null; }
+  }
+  return _pdfkit;
+}
+
+// Renders the signable document into <dir>/SOW-<id>.pdf (or .html fallback).
+// Resolves {file, mime}.
+function writeSowDoc(dir, id, { ssid, bssid, sow }) {
+  fs.mkdirSync(dir, { recursive: true });
+  const PDF = pdfkitLib();
+  const ssidText = String(ssid || "").slice(0, 64);
+  const bssidText = String(bssid || "").slice(0, 64);
+  const sowText = String(sow || "").slice(0, 4000);
+
+  if (PDF) {
+    return new Promise((resolve, reject) => {
+      const tmp = path.join(dir, `SOW-${id}.pdf.tmp`);
+      const file = path.join(dir, `SOW-${id}.pdf`);
+      const doc = new PDF({ size: "LETTER", margins: { top: 50, bottom: 50, left: 55, right: 55 } });
+      const stream = fs.createWriteStream(tmp);
+      doc.pipe(stream);
+      doc.fontSize(15).fillColor("#000").text("AUTORIZACIÓN DE AUDITORÍA WIFI", { align: "center" });
+      doc.moveDown(0.3);
+      doc.fontSize(9).fillColor("#555").text("Skyline (Ozzu) — Servicios de Seguridad · Documento de autorización", { align: "center" });
+      doc.moveDown(1);
+      doc.fontSize(11).fillColor("#000").text("Yo, _______________________________, identificado(a) con _______________, en calidad de titular / responsable autorizado de la red inalámbrica:");
+      doc.moveDown(0.6);
+      doc.text(`SSID (nombre de red):  ${ssidText || "________________"}`);
+      doc.text(`BSSID (MAC del AP):    ${bssidText || "________________"}`);
+      doc.moveDown(0.8);
+      doc.font("Helvetica-Bold").text("ALCANCE SOLICITADO (SOW — texto del cliente):");
+      doc.font("Helvetica").fontSize(10).text(sowText || "(sin texto SOW)");
+      doc.moveDown(0.8);
+      doc.font("Helvetica-Bold").fontSize(11).text("AUTORIZO a Skyline (Ozzu) a ejecutar, exclusivamente sobre la red arriba identificada:");
+      doc.font("Helvetica").fontSize(10);
+      SOW_CLAUSES.forEach((c, i) => {
+        doc.text(`${i + 1}. ${c}`);
+        doc.moveDown(0.25);
+      });
+      doc.moveDown(0.6);
+      doc.text(`Límites: ${SOW_LIMITS}`);
+      doc.moveDown(1.4);
+      doc.text("Firma: __________________________      Fecha: ______________");
+      doc.text("Teléfono / contacto: _______________");
+      doc.end();
+      stream.on("finish", () => {
+        try { fs.renameSync(tmp, file); } catch (e) {}
+        resolve({ file, mime: "application/pdf" });
+      });
+      stream.on("error", reject);
+    });
+  }
+
+  // HTML fallback (printable + signable) — same content.
+  const file = path.join(dir, `SOW-${id}.html`);
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const html = `<!doctype html><html><head><meta charset="utf-8">
+<title>AUTORIZACIÓN DE AUDITORÍA WIFI — ${esc(id)}</title>
+<style>
+  body { font: 12px Helvetica, Arial, sans-serif; max-width: 720px; margin: 30px auto; padding: 0 20px; color: #000; }
+  h1 { font-size: 18px; text-align: center; margin: 0 0 4px; }
+  .sub { text-align: center; color: #555; font-size: 11px; margin-bottom: 24px; }
+  .box { border: 1px solid #999; padding: 10px 14px; margin: 12px 0; }
+  .line { margin: 6px 0; line-height: 1.5; }
+  ol { margin: 8px 0 8px 22px; padding: 0; }
+  li { margin: 4px 0; }
+  .sign { margin-top: 44px; }
+</style></head><body>
+<h1>AUTORIZACIÓN DE AUDITORÍA WIFI</h1>
+<div class="sub">Skyline (Ozzu) — Servicios de Seguridad · Documento de autorización</div>
+<p class="line">Yo, _______________________________, identificado(a) con _______________, en calidad de <b>titular / responsable autorizado</b> de la red inalámbrica:</p>
+<div class="box">
+  <p class="line"><b>SSID (nombre de red):</b> ${esc(ssidText || "________________")}</p>
+  <p class="line"><b>BSSID (MAC del AP):</b> ${esc(bssidText || "________________")}</p>
+</div>
+<p class="line"><b>ALCANCE SOLICITADO (SOW — texto del cliente):</b></p>
+<div class="box"><pre style="white-space: pre-wrap; margin: 0; font: 11px Helvetica, Arial, sans-serif;">${esc(sowText || "(sin texto SOW)")}</pre></div>
+<p class="line"><b>AUTORIZO</b> a Skyline (Ozzu) a ejecutar, exclusivamente sobre la red arriba identificada:</p>
+<ol>${SOW_CLAUSES.map((c) => `<li>${esc(c)}</li>`).join("")}</ol>
+<p class="line"><b>Límites:</b> ${esc(SOW_LIMITS)}</p>
+<div class="sign">
+  <p class="line">Firma: __________________________ &nbsp;&nbsp;&nbsp; Fecha: ______________</p>
+  <p class="line">Teléfono / contacto: _______________</p>
+</div>
+</body></html>`;
+  fs.writeFileSync(file, html);
+  return Promise.resolve({ file, mime: "text/html; charset=utf-8" });
+}
 
 // ── bettercap engine (api.rest on bridge-01, KK 2026-12-02) ──
 // The app drives bettercap through this proxy: the bettercap password stays
@@ -200,6 +324,176 @@ echo "\$OUT" | awk '
       return true;
     }
 
+    // ════════════════════════════════════════════════════════════════════════
+    // SOW FLOW (KK 2026-12-02, dir_1796235078463) — the app requests a SOW,
+    // the bridge creates + autofills the engagement, renders the signable
+    // authorization doc, and the uploaded SIGNED copy approves the engagement
+    // (which is what the deauth/assoc gates check).
+    // ════════════════════════════════════════════════════════════════════════
+
+    // GET /soc/wifi/sow?bssid= — restore the authorization state for an AP
+    if (req.method === "GET" && pathname === "/soc/wifi/sow") {
+      if (!requireAuth(req, res)) return true;
+      let bssid = "";
+      try { bssid = (new URL(req.url, "http://x").searchParams.get("bssid") || "").trim(); } catch (e) {}
+      if (!/^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$/.test(bssid)) { sendJSON(res, 400, { error: "bssid required (AA:BB:CC:DD:EE:FF)" }); return true; }
+      const q = await db.query(
+        `SELECT id, status, sow_url, metadata FROM pentest_engagements
+         WHERE engagement_type = 'wifi-audit' AND scope::text ILIKE $1
+         ORDER BY created_at DESC LIMIT 1`,
+        [`%${bssid}%`]);
+      const row = q.rows[0];
+      if (!row) { sendJSON(res, 200, { engagement_id: null }); return true; }
+      const md = row.metadata || {};
+      sendJSON(res, 200, {
+        engagement_id: row.id,
+        status: row.status,
+        signed: Boolean(md.sow && md.sow.signed),
+        signed_file: (md.sow && md.sow.file) || null,
+        download_url: row.sow_url || `/soc/wifi/sow/${row.id}/download`,
+      });
+      return true;
+    }
+
+    // POST /soc/wifi/sow — create (or reuse) the wifi-audit engagement for
+    // this bssid and (re)render the signable document from the typed SOW.
+    if (req.method === "POST" && pathname === "/soc/wifi/sow") {
+      if (!requireAuth(req, res)) return true;
+      let body;
+      try { body = await parseBody(req); } catch (e) { sendJSON(res, 400, { error: "bad body" }); return true; }
+      const sow = String(body.sow || "").trim();
+      const bssid = String(body.bssid || "").trim();
+      const ssid = String(body.ssid || "").trim().slice(0, 64);
+      const technique = String(body.technique || "passive").trim().slice(0, 24);
+      if (sow.length < 10) { sendJSON(res, 400, { error: "sow text too short — describe the client + the work (min 10 chars)" }); return true; }
+      if (!/^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$/.test(bssid)) { sendJSON(res, 400, { error: "bssid required (AA:BB:CC:DD:EE:FF)" }); return true; }
+
+      // Reuse an existing wifi-audit engagement for this bssid (the app can
+      // regenerate the doc freely); a signed one is final — just return it.
+      let row = (await db.query(
+        `SELECT id, status, sow_url, metadata, scope FROM pentest_engagements
+         WHERE engagement_type = 'wifi-audit' AND scope::text ILIKE $1
+         ORDER BY created_at DESC LIMIT 1`,
+        [`%${bssid}%`])).rows[0] || null;
+      if (row && ["completed", "cancelled", "failed"].includes(row.status)) row = null;
+
+      let engagementId;
+      if (row) {
+        engagementId = row.id;
+      } else {
+        engagementId = sowEngagementId();
+        // client_name = first non-empty line of the typed SOW (the client).
+        const clientName = (sow.split("\n").map((l) => l.trim()).find(Boolean) || "CLIENTE-PENDIENTE").slice(0, 120);
+        const scope = { targets: [bssid], ssid, technique, sow_text: sow.slice(0, 8000) };
+        const downloadUrl = `/soc/wifi/sow/${engagementId}/download`;
+        await db.query(`
+          INSERT INTO pentest_engagements (
+            id, client_name, engagement_type, scope, roe, start_date, end_date, lead_engineer, sow_url, status,
+            executor_host, autonomous_full_access, permission_mode, campaign_id
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+        `, [
+          engagementId, clientName, "wifi-audit", JSON.stringify(scope), JSON.stringify({}),
+          new Date().toISOString().slice(0, 10), null, null, downloadUrl, "scoping",
+          "bridge-01", false, "full_engagement", null,
+        ]);
+        row = { id: engagementId, status: "scoping", sow_url: downloadUrl, metadata: {}, scope };
+      }
+
+      const md = row.metadata || {};
+      const signed = Boolean(md.sow && md.sow.signed);
+      if (!signed) {
+        // (Re)render the document from the latest SOW text — the autofilled
+        // bssid/ssid come from the app's current selection.
+        await writeSowDoc(path.join(SOW_ROOT, engagementId), engagementId, { ssid, bssid, sow });
+        if (!row.sow_url) {
+          await db.query(`UPDATE pentest_engagements SET sow_url = $1 WHERE id = $2`,
+            [`/soc/wifi/sow/${engagementId}/download`, engagementId]);
+        }
+      }
+      sendJSON(res, 200, {
+        engagement_id: engagementId,
+        status: signed ? "approved" : "scoping",
+        signed,
+        download_url: `/soc/wifi/sow/${engagementId}/download`,
+      });
+      return true;
+    }
+
+    // GET /soc/wifi/sow/:id/download — the signable document
+    {
+      const m = req.method === "GET" && pathname.match(/^\/soc\/wifi\/sow\/([A-Za-z0-9_-]+)\/download$/);
+      if (m) {
+        if (!requireAuth(req, res)) return true;
+        const id = m[1];
+        const q = await db.query(`SELECT scope FROM pentest_engagements WHERE id = $1`, [id]);
+        if (!q.rows[0]) { sendJSON(res, 404, { error: "engagement not found" }); return true; }
+        const dir = path.join(SOW_ROOT, id);
+        let file = null;
+        let mime = "application/pdf";
+        for (const f of [`SOW-${id}.pdf`, `SOW-${id}.html`]) {
+          const p = path.join(dir, f);
+          if (fs.existsSync(p)) { file = p; mime = f.endsWith(".html") ? "text/html; charset=utf-8" : "application/pdf"; break; }
+        }
+        if (!file) {
+          // Doc missing (e.g. engagement restored from DB) — regenerate it.
+          const scope = q.rows[0].scope || {};
+          const d = await writeSowDoc(dir, id, {
+            ssid: scope.ssid || "",
+            bssid: (scope.targets || [])[0] || "",
+            sow: scope.sow_text || "",
+          });
+          file = d.file;
+          mime = d.mime;
+        }
+        const buf = fs.readFileSync(file);
+        res.writeHead(200, {
+          "Content-Type": mime,
+          "Content-Disposition": `attachment; filename="SOW-${id}.${file.endsWith(".html") ? "html" : "pdf"}"`,
+          "Content-Length": buf.length,
+          "Cache-Control": "no-store",
+        });
+        res.end(buf);
+        return true;
+      }
+    }
+
+    // POST /soc/wifi/sow/:id/upload — the SIGNED copy; this is what approves
+    // the engagement (scoping → approved) and unlocks the deauth/assoc gates.
+    {
+      const m = req.method === "POST" && pathname.match(/^\/soc\/wifi\/sow\/([A-Za-z0-9_-]+)\/upload$/);
+      if (m) {
+        if (!requireAuth(req, res)) return true;
+        const id = m[1];
+        let body;
+        try { body = await parseBody(req, 15 * 1024 * 1024); } catch (e) { sendJSON(res, 400, { error: "body too large or invalid (signed file max 15MB)" }); return true; }
+        const q = await db.query(`SELECT status FROM pentest_engagements WHERE id = $1`, [id]);
+        if (!q.rows[0]) { sendJSON(res, 404, { error: "engagement not found" }); return true; }
+        if (["completed", "cancelled", "failed"].includes(q.rows[0].status)) {
+          sendJSON(res, 409, { error: "engagement is " + q.rows[0].status + " — cannot re-approve" });
+          return true;
+        }
+        const raw = String(body.data || "");
+        if (!raw) { sendJSON(res, 400, { error: "data (base64 of the signed doc) required" }); return true; }
+        let buf;
+        try { buf = Buffer.from(raw.replace(/^data:[^;]+;base64,/, ""), "base64"); } catch (e) { sendJSON(res, 400, { error: "invalid base64" }); return true; }
+        if (!buf.length || buf.length > 15 * 1024 * 1024) { sendJSON(res, 400, { error: "signed file too large (max 15MB)" }); return true; }
+        const extMatch = /\.(pdf|jpe?g|png|heic|heif)$/i.exec(String(body.filename || ""));
+        const ext = extMatch ? extMatch[1].toLowerCase() : "jpg";
+        const dir = path.join(SOW_ROOT, id);
+        fs.mkdirSync(dir, { recursive: true });
+        const file = `SIGNED-SOW-${id}.${ext}`;
+        fs.writeFileSync(path.join(dir, file), buf);
+        await db.query(
+          `UPDATE pentest_engagements
+           SET status = 'approved',
+               metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{sow}', $2::jsonb, true)
+           WHERE id = $1`,
+          [id, JSON.stringify({ signed: true, signed_at: new Date().toISOString(), file })]);
+        sendJSON(res, 200, { ok: true, engagement_id: id, status: "approved", signed: true, file });
+        return true;
+      }
+    }
+
     // ── POST /soc/wifi/capture ──
     if (req.method === "POST" && pathname === "/soc/wifi/capture") {
       if (!requireAuth(req, res)) return true;
@@ -232,11 +526,14 @@ echo "\$OUT" | awk '
         return true;
       }
 
-      // deauth / deauth_all: engagement scope is the campaign authorization
+      // deauth / deauth_all: an APPROVED engagement (pipeline approval, or
+      // signed SOW uploaded from the app) whose scope names the target is the
+      // campaign authorization.
       if (mode === "deauth" || mode === "deauth_all") {
         if (!engagementId) { sendJSON(res, 403, { error: mode + " requires engagement_id (owner-signed scope or client SOW covering the target network(s))" }); return true; }
-        const e = await db.query(`SELECT scope FROM engagements WHERE id = $1`, [engagementId]);
-        const scopeText = JSON.stringify((e.rows[0] && e.rows[0].scope) || "").toLowerCase();
+        const e = await db.query(`SELECT scope, status FROM pentest_engagements WHERE id = $1`, [engagementId]);
+        if (!e.rows[0]) { sendJSON(res, 403, { error: "engagement not found: " + engagementId }); return true; }
+        const scopeText = JSON.stringify(e.rows[0].scope || "").toLowerCase();
         const targetGiven = Boolean(bssid || body.ssid);
         // deauth_all with no specific target = campaign-wide broadcast; the engagement scope itself is the authorization
         const namesTarget = !targetGiven ? true :
@@ -244,6 +541,10 @@ echo "\$OUT" | awk '
            (body.ssid && scopeText.includes(String(body.ssid).toLowerCase())));
         if (!namesTarget) {
           sendJSON(res, 403, { error: "engagement scope does not name this bssid/ssid — third-party capture/deauth needs READABLE owner-signed authorization (template: private/wifi-audit/AUTORIZACION-PLANTILLA.md)" });
+          return true;
+        }
+        if (e.rows[0].status !== "approved") {
+          sendJSON(res, 403, { error: "engagement " + engagementId + " is not APPROVED (status: " + e.rows[0].status + ") — approve it in the pipeline or upload the signed SOW in the app" });
           return true;
         }
       }
@@ -474,10 +775,13 @@ fi
             sendJSON(res, 403, { error: "deauth/assoc on a third-party AP requires engagement_id (owner-signed scope or client SOW naming the bssid) — lab radios (02:00:00:00:00:*) are exempt" });
             return true;
           }
-          const e = await db.query(`SELECT scope FROM engagements WHERE id = $1`, [engagementId]);
-          const scopeText = JSON.stringify((e.rows[0] && e.rows[0].scope) || "").toLowerCase();
-          if (!scopeText.includes(apMac.toLowerCase())) {
+          const e = await db.query(`SELECT scope, status FROM pentest_engagements WHERE id = $1`, [engagementId]);
+          if (!e.rows[0] || !JSON.stringify(e.rows[0].scope || "").toLowerCase().includes(apMac.toLowerCase())) {
             sendJSON(res, 403, { error: "engagement scope does not name this bssid — third-party deauth/assoc needs READABLE owner-signed authorization (template: private/wifi-audit/AUTORIZACION-PLANTILLA.md)" });
+            return true;
+          }
+          if (e.rows[0].status !== "approved") {
+            sendJSON(res, 403, { error: "engagement " + engagementId + " is not APPROVED (status: " + e.rows[0].status + ") — upload the signed SOW in the app or approve it in the pipeline" });
             return true;
           }
         }
