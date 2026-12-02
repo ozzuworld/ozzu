@@ -318,48 +318,41 @@ sudo du -sh /var/lib/docker/{overlay2,volumes,image,containers} 2>/dev/null
 
 ---
 
-## iOS Sideload Self-Service (dir_1778958643514, 2026-05-16)
+## iOS Sideload Self-Service (dir_1778958643514, 2026-05-16; updated dir_1796220042018, 2026-12-02)
 
 **Goal:** iPhone refreshes its own apps without King Kazuma's PC every 7 days, and pulls new Ozzu builds OTA.
 
-**Architecture:** SideStore on iPhone + dadoum/anisette-v3-server on GCP VM + AltStore Source manifest served by bridge.
+**Device (2026-12-02):** iPhone 15 Pro Max (iPhone16,2), iOS 27.2.1, UDID `00008130-0004451E01F8001C`. SideStore 0.7.0-alpha, installed via AltServer-Linux-NG on bridge-01 (USB). AltStore is GONE (KK order 2026-12-02).
 
-### Server-side (already deployed)
+**Architecture:** SideStore on iPhone + AltStore Source manifest served by bridge. Apple sign-in anisette = SideStore's Mac-identity server (our dadoum container no longer qualifies — see note).
+
+### Server-side (deployed)
 
 | Component | Path | Purpose |
 |---|---|---|
-| `anisette` container | `127.0.0.1:6969`, nginx-proxied to `https://home.ozzu.world/anisette/` | Apple authentication for SideStore on cellular. No PII, safe to publish over TLS. |
-| Bridge route | `GET /ozzu.json` → `https://home.ozzu.world/ozzu.json` | AltStore Source manifest. Reads `frontend/app.json` for version + `artifacts/ozzu-latest.ipa` for size/mtime. |
+| Mac-identity anisette | `https://new.ani.sidestore.io` (v3 protocol) | ⚠️ Apple (2026-10-21) only accepts **Mac-identity** anisette for sign-in. Our `dadoum/anisette-v3-server` provisions **Android** → fails with `-80046` after the 2FA code. `new.ani.sidestore.io` is the working default for SideStore + AltServer-Linux-NG. Third-party (SideStore team); receives no creds/PII. |
+| `anisette` container | `127.0.0.1:6969`, nginx-proxied to `https://home.ozzu.world/anisette/` | Kept running, but NO LONGER used for SideStore/AltServer sign-in (Android identity). |
+| Bridge route | `GET /ozzu.json` → `https://home.ozzu.world/ozzu.json` | AltStore Source manifest. Reads IPA sidecar meta + `artifacts/ozzu-latest.ipa` for size/mtime. |
 | Bridge route | `GET /ozzu-latest.ipa` → `https://home.ozzu.world/ozzu-latest.ipa` | IPA binary stream. Returns 404 if no cached IPA. |
-| `jitterbugpair` + `idevicepair` | dev-01 `/usr/local/bin/` | One-time pairing-file generator. Run when iPhone is USB-connected to dev-01. |
+| Bridge route | `GET /anisette-servers.json` | SideStore anisette server list — points at `new.ani.sidestore.io` (named "Ozzu"). |
+| Bridge routes | `GET /ios-setup?t=<token>`, `GET /iphone-pairing?t=<token>` | Onboarding page (pairing import + source deep link + anisette + VPN steps) and pairing-file delivery. Token + file live in `/tmp/ozzu-bridge/` on bridge-01; preserved for re-fetch, Cipher rotates the token after setup. |
+| AltServer-Linux-NG | `/usr/local/bin/AltServer` on bridge-01 | jaakkopalvaila fork (ng-2026-11-05): signs + installs any IPA with KK's Apple ID over USB. iOS 26.4+/27 CT-signature fix + Apple sign-in fixes built in. Default anisette `new.ani.sidestore.io` (v3). |
+| pymobiledevice3 | `/opt/pm3/bin/pymobiledevice3` (venv, bridge-01) | Pairing + `lockdown save-pair-record` (.mobiledevicepairing for SideStore import) + lockdown inspection. |
 
-### Phone-side — one-time bootstrap procedure
+### Phone-side — bootstrap procedure (executed 2026-12-02)
 
-1. **Install SideStore on iPhone**:
-   - On Kazuma-PC, install AltServer + AltStore as usual (last PC trip).
-   - In AltStore, add source `https://provisional.sidestore.io/apps.json`.
-   - Install SideStore from that source.
-   - Open SideStore once on phone.
-
-2. **Generate pairing file on dev-01**:
-   - Connect iPhone to dev-01 via USB cable.
-   - Tap "Trust" on iPhone when prompted.
-   - On dev-01: `idevicepair pair` (or `jitterbugpair` for the alt format).
-   - Output: pairing file at `/var/lib/lockdown/<UDID>.plist` (idevicepair) or `./*.mobiledevicepairing` (jitterbugpair).
-   - AirDrop / email / cloud-transfer the `.mobiledevicepairing` file to the iPhone.
-   - In SideStore, tap "Import pairing file" → select the file.
-
-3. **Configure SideStore**:
-   - Settings → Anisette Servers → add `https://home.ozzu.world/anisette/` → set as active.
-   - Settings → Sources → add `https://home.ozzu.world/ozzu.json`.
-   - Settings → enable StosVPN (it's a local-loopback VPN, won't affect cellular data).
-
-4. **Test**:
-   - Open Ozzu app source → install Ozzu (re-signs with King Kazuma Apple ID, ~30s).
-   - From now on, every CI iOS build that caches to `artifacts/ozzu-latest.ipa` becomes available in SideStore for one-tap update.
+1. Plug iPhone into **bridge-01 USB** → tap **Trust** on the phone.
+2. Enable **Developer Mode** (Settings → Privacy & Security → Developer Mode; iOS reboots).
+3. Pair + save pair record on bridge-01:
+   - `/opt/pm3/bin/pymobiledevice3 lockdown pair`
+   - `/opt/pm3/bin/pymobiledevice3 lockdown save-pair-record /tmp/ozzu-bridge/iphone-pairing.mobiledevicepairing`
+   - write a random token to `/tmp/ozzu-bridge/iphone-pairing.token`
+4. Install SideStore: `/usr/local/bin/AltServer -d -u <UDID> -a <appleID> -p <pw> SideStore.ipa` — 2FA code on stdin ("Enter two factor code"). **Account-lock warning:** stop after 1-2 failed sign-ins and read the log; repeated failures lock the Apple ID. Prefer a dedicated sideload Apple ID.
+5. On the phone, open `https://home.ozzu.world/ios-setup?t=<token>` → import pairing file (iOS offers "Open in SideStore") → add source via deep link → set anisette list to `https://home.ozzu.world/anisette-servers.json` (tap "Ozzu") → enable VPN configuration.
+6. In SideStore: sign in with the same Apple ID → install Ozzu from the source (re-signs on-device, ~30s).
 
 ### Maintenance
 
-- **Every iOS major update**: regenerate pairing file (cable trip to dev-01). The old one stops working. Keep the generated file in `/root/.ozzu-secrets/iphone-pairing/` as backup.
-- **Cert refresh**: open SideStore at least once per week so iOS BackgroundAppRefresh budget stays alive. SideStore + StosVPN re-sign all apps automatically. No PC.
+- **Every iOS major update**: regenerate pairing file (USB trip to bridge-01). The old one stops working. Keep the generated file in `/root/.ozzu-secrets/iphone-pairing/` as backup.
+- **Cert refresh**: open SideStore at least once per week so iOS BackgroundAppRefresh budget stays alive. SideStore re-signs all apps automatically. No PC.
 - **New Ozzu build**: after CI completes + IPA caches to `artifacts/ozzu-latest.ipa`, SideStore detects the new version on next source-refresh and shows an Update button.

@@ -22,8 +22,9 @@ module.exports = function createOzzuSourceRoutes(ctx) {
 
   // One-shot pairing-file delivery for King Kazuma's iPhone → SideStore import.
   // Cipher writes /tmp/ozzu-bridge/iphone-pairing.mobiledevicepairing + /tmp/ozzu-bridge/iphone-pairing.token
-  // before telling King Kazuma the URL. First successful download deletes both
-  // files so the URL self-expires.
+  // before telling King Kazuma the URL. The file + token are PRESERVED after
+  // download (so the import can be retried from the same /ios-setup URL);
+  // Cipher rotates the token after the setup is done.
   const PAIR_FILE = "/tmp/ozzu-bridge/iphone-pairing.mobiledevicepairing";
   const PAIR_TOKEN_FILE = "/tmp/ozzu-bridge/iphone-pairing.token";
 
@@ -170,12 +171,13 @@ module.exports = function createOzzuSourceRoutes(ctx) {
   <p style="margin-top:14px"><b>3a. Anisette server</b> → tap <code>Anisette Servers</code>. There's a text field at the bottom labeled <b>"Anisette Server List"</b> (it already has <code>https://servers.sidestore.io/servers.json</code>). Replace it with:</p>
   <p><code>https://home.ozzu.world/anisette-servers.json</code></p>
   <p>Tap <b>Refresh Servers</b>. An entry called <b>"Ozzu"</b> appears in the list. Tap it (a checkmark shows up). Tap <b>Back</b>.</p>
+  <p style="color:#888;font-size:12px">Why not the bridge's own server? Apple now (Oct 2026) only accepts Mac-identity anisette for sign-in; the "Ozzu" entry points at SideStore's Mac-identity server.</p>
   <p style="margin-top:14px"><b>3b. VPN</b> → tap <code>VPN Configuration</code> → enable it. iOS will prompt for VPN permission — approve.</p>
 </div>
 
 <h2>Done</h2>
 <p>SideStore will now re-sign itself + Ozzu every ~7 days. Open SideStore once a week to keep iOS background-refresh budget alive.</p>
-<p style="color:#666;font-size:12px;margin-top:30px">This page expires after the pairing file is downloaded (single use).</p>
+<p>If the pairing-file import fails, re-open this page and download it again.</p>
 </body></html>`;
       res.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",
@@ -219,10 +221,18 @@ module.exports = function createOzzuSourceRoutes(ctx) {
     // SideStore 0.6.3 doesn't let you add a single server — the "Anisette
     // Server List" text field in Settings takes a URL pointing to JSON of
     // this shape. Format per AnisetteServerList.swift: {servers:[{name,address}]}.
+    //
+    // NOTE (2026-12, dir_1796220042018): since 2026-10-21 Apple only accepts
+    // Mac-identity anisette for GrandSlam sign-in (Windows/Android identities
+    // fail with -80046 after the 2FA code). Our local dadoum/anisette-v3-server
+    // provisions an Android identity, so it can NO LONGER be used for
+    // SideStore/AltServer sign-in. Point at SideStore's own Mac-identity
+    // server instead (verified 2026-12-02: /v3/client_info answers with
+    // MacBookPro13,3 client info).
     if (req.method === "GET" && pathname === "/anisette-servers.json") {
       const list = {
         servers: [
-          { name: "Ozzu", address: `${PUBLIC_BASE}/anisette/` },
+          { name: "Ozzu", address: "https://new.ani.sidestore.io" },
         ],
       };
       res.writeHead(200, {
