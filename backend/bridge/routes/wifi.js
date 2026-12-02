@@ -82,7 +82,7 @@ module.exports = function wifiRoutes(ctx) {
       }
       try {
         const html = fs.readFileSync(path.join(__dirname, "..", "public", "dev-wifi.html"), "utf8");
-        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
         res.end(html);
       } catch (e) {
         res.writeHead(500, { "Content-Type": "text/plain" });
