@@ -353,6 +353,6 @@ sudo du -sh /var/lib/docker/{overlay2,volumes,image,containers} 2>/dev/null
 
 ### Maintenance
 
-- **Every iOS major update**: regenerate pairing file (USB trip to bridge-01). The old one stops working. Keep the generated file in `/root/.ozzu-secrets/iphone-pairing/` as backup.
+- **Every iOS major update**: regenerate pairing file (USB trip to bridge-01). The old one stops working. Keep the generated file in `/root/ozzu-iphone-pairing/` as backup.
 - **Cert refresh**: open SideStore at least once per week so iOS BackgroundAppRefresh budget stays alive. SideStore re-signs all apps automatically. No PC.
 - **New Ozzu build**: after CI completes + IPA caches to `artifacts/ozzu-latest.ipa`, SideStore detects the new version on next source-refresh and shows an Update button.

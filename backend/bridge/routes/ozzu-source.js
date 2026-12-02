@@ -1,15 +1,18 @@
 // routes/ozzu-source.js — AltStore Source manifest + IPA download for the Ozzu app.
 //
-// Lets the iPhone subscribe to https://home.ozzu.world/ozzu.json as a source in
+// Lets the iPhone subscribe to http://10.9.0.5:3333/ozzu.json (over the WG VPN)
+// as a source in
 // AltStore Classic or SideStore. The store polls the JSON, sees a new version,
 // fetches the IPA from downloadURL, re-signs on-device with King Kazuma's free
 // Apple ID, installs. No more PC sideload trip for each Ozzu update.
 //
 // Source: dir_1778958643514. Spec: faq.altstore.io/developers/make-a-source
 //
-// Public — no auth (the source manifest is meant to be polled by the store on
-// cellular). The IPA download path is also public; if you want auth, put it
-// behind nginx with mTLS or a token query param later.
+// Served over the WireGuard VPN (KK 2026-12-02, dir_1796222769666): the
+// ozzu.world domain is retired for this flow — the phone fetches everything
+// (setup page, pairing file, source manifest, IPA) from bridge-01 directly at
+// http://10.9.0.5:3333. Still no per-request auth (the store polls the
+// manifest), but it is no longer reachable from the public internet.
 
 module.exports = function createOzzuSourceRoutes(ctx) {
   const { log: logObj, sendJSON, fs, path } = ctx;
@@ -18,7 +21,7 @@ module.exports = function createOzzuSourceRoutes(ctx) {
   const IPA_PATH = "/home/gcp/ozzu/artifacts/ozzu-latest.ipa";
   const IPA_META_PATH = "/home/gcp/ozzu/artifacts/ozzu-latest.meta.json";
   const APP_JSON_PATH = "/home/gcp/ozzu/frontend/app.json";
-  const PUBLIC_BASE = process.env.BRIDGE_PUBLIC_URL || "https://home.ozzu.world";
+  const PUBLIC_BASE = process.env.BRIDGE_PUBLIC_URL || "http://10.9.0.5:3333";
 
   // One-shot pairing-file delivery for King Kazuma's iPhone → SideStore import.
   // Cipher writes /tmp/ozzu-bridge/iphone-pairing.mobiledevicepairing + /tmp/ozzu-bridge/iphone-pairing.token
@@ -162,14 +165,14 @@ module.exports = function createOzzuSourceRoutes(ctx) {
 <h2>Step 2 — Add Ozzu source</h2>
 <div class="card">
   <p>Opens SideStore and asks to confirm adding the Ozzu source.</p>
-  <a class="btn" href="sidestore://source?url=${encodeURIComponent('https://home.ozzu.world/ozzu.json')}">Add Ozzu source to SideStore</a>
+  <a class="btn" href="sidestore://source?url=${encodeURIComponent(`${PUBLIC_BASE}/ozzu.json`)}">Add Ozzu source to SideStore</a>
 </div>
 
 <h2>Step 3 — Manual (no deep links exist for these)</h2>
 <div class="card">
   <p><b>Both live under: Settings tab → scroll to the bottom → "ADVANCED SETTINGS" section.</b></p>
   <p style="margin-top:14px"><b>3a. Anisette server</b> → tap <code>Anisette Servers</code>. There's a text field at the bottom labeled <b>"Anisette Server List"</b> (it already has <code>https://servers.sidestore.io/servers.json</code>). Replace it with:</p>
-  <p><code>https://home.ozzu.world/anisette-servers.json</code></p>
+  <p><code>${PUBLIC_BASE}/anisette-servers.json</code></p>
   <p>Tap <b>Refresh Servers</b>. An entry called <b>"Ozzu"</b> appears in the list. Tap it (a checkmark shows up). Tap <b>Back</b>.</p>
   <p style="color:#888;font-size:12px">Why not the bridge's own server? Apple now (Oct 2026) only accepts Mac-identity anisette for sign-in; the "Ozzu" entry points at SideStore's Mac-identity server.</p>
   <p style="margin-top:14px"><b>3b. VPN</b> → tap <code>VPN Configuration</code> → enable it. iOS will prompt for VPN permission — approve.</p>
