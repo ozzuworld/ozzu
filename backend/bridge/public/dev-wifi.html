@@ -63,6 +63,7 @@
   .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
   .fld label{display:block;font-size:9px;letter-spacing:2px;color:var(--micro);text-transform:uppercase;margin-bottom:6px}
   .note{font-size:9px;letter-spacing:1px;color:var(--amber);margin-top:8px;text-transform:uppercase}
+  .note.bad{color:var(--red)}
   /* run button */
   .run{width:100%;margin-top:10px;background:var(--accent);color:var(--bg);border:none;border-radius:10px;
     padding:13px;font:inherit;font-size:12px;font-weight:700;letter-spacing:3px;cursor:pointer;
@@ -166,7 +167,7 @@ const KEY = "ozzu-dev-wifi-key";
 // WG-direct serving (:3333) has no /bridge prefix; the nginx door does. This is
 // the "wifi card not found" fix — the old page always prefixed /bridge.
 const API_BASE = location.pathname.startsWith("/bridge") ? "/bridge" : "";
-let ifaces = [], aps = [], mode = "passive", target = null, running = false;
+let ifaces = [], aps = [], mode = "passive", target = null, running = false, selRole = null;
 
 const key = () => $("key").value.trim();
 const saveKey = () => { try { localStorage.setItem(KEY, key()); } catch(e){} };
@@ -225,16 +226,27 @@ function renderCards() {
     localStorage.setItem("ozzu-dev-wifi-iface", r.dataset.name);
     el.querySelectorAll(".row").forEach(x => x.classList.remove("sel"));
     r.classList.add("sel");
+    const picked = ifaces.find(i => i.name === r.dataset.name);
+    selRole = picked ? picked.role : null;
     target = null; aps = [];
     renderTarget();
     $("scanCard").style.display = "block";
     $("techCard").style.display = "block";
     $("aps").innerHTML = '<div class="kv">Card selected — press SCAN to survey APs.</div>';
-    $("run").disabled = true;
+    updateRun();
   });
+  const curIface = ifaces.find(i => i.name === selectedIface());
+  if (curIface) selRole = curIface.role;
   $("scanCard").style.display = "block";
   $("techCard").style.display = "block";
-  $("run").disabled = !ifaces.find(i => i.name === curNow && i.capturable !== false);
+  modeNote();
+  updateRun();
+}
+
+function updateRun() {
+  const cur = ifaces.find(i => i.name === selectedIface());
+  const bad = (mode === "reauth" && selRole && selRole !== "lab");
+  $("run").disabled = running || !cur || cur.capturable === false || bad;
 }
 
 async function loadCards() {
@@ -308,8 +320,13 @@ const MODE_NOTES = {
   deauth_all: "DEAUTH ALL: broadcast deauth sweeping the channel list, collecting EVERY handshake heard — each tagged with its own SSID in the verdict. SERVER GATE: engagement scope + aircrack-ng.",
 };
 function modeNote() {
-  $("modeNote").textContent = MODE_NOTES[mode] || "";
+  const bad = (mode === "reauth" && selRole && selRole !== "lab");
+  $("modeNote").textContent = bad
+    ? "REAUTH IS LAB-ONLY — pick a lab card (wlan*) for reauth, or use PASSIVE on this card."
+    : (MODE_NOTES[mode] || "");
+  $("modeNote").classList.toggle("bad", bad);
   $("run").className = "run" + ((mode === "deauth" || mode === "deauth_all") ? " danger" : "");
+  updateRun();
 }
 document.querySelectorAll(".pill[data-mode]").forEach(p => p.onclick = () => {
   mode = p.dataset.mode;

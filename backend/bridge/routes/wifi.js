@@ -24,6 +24,10 @@ const ATTACK_MAC = "bc:ec:23:01:06:a4";       // RTL8812AU USB (wlxbcec230106a4 
 const LAB_CLIENT_CONF = "/home/gcp/ozzu/private/wifi-audit/evidence/lab-2026-12-01/wpa-client.conf";
 const EVIDENCE_ROOT = "/home/gcp/ozzu/private/wifi-audit/evidence/captures";
 const LAB_IFACE = "wlan1";                    // lab client radio (hwsim)
+// Valid hcxdumptool -c channels: 2.4G 1-14 (ch14 = 2484 MHz) + 5G standard slots.
+const VALID_CH = new Set([1,2,3,4,5,6,7,8,9,10,11,12,13,14,
+  36,40,44,48,52,56,60,64,100,104,108,112,116,120,124,128,132,136,140,144,
+  149,153,157,161,165,169,173,177]);
 
 function runSsh(script, timeoutMs = 240000) {
   return new Promise((resolve) => {
@@ -120,7 +124,7 @@ echo "\$OUT" | awk '
   /signal:/ { sig=$2 }
   /RSN:/ { rsn=1 }
   END { if (bss!="") flush() }
-  function flush(){ chan=0; if (freq!="") { f=freq+0; if (f>=2412 && f<=2484) chan=int((f-2407)/5); else if (f>=5180 && f<=5885) chan=int((f-5000)/5); } printf "%s|%s|%s|%s|%s\\n", bss, ssid, chan, sig, rsn; bss="" }
+  function flush(){ chan=0; if (freq!="") { f=freq+0; if (f>=2412 && f<=2484) chan=(f==2484)?14:int((f-2407)/5); else if (f>=5180 && f<=5885) chan=int((f-5000)/5); } printf "%s|%s|%s|%s|%s\\n", bss, ssid, chan, sig, rsn; bss="" }
 '
 `;
       const r = await runSsh(script, 45000);
@@ -171,12 +175,21 @@ echo "\$OUT" | awk '
 
       if (!iface) { sendJSON(res, 400, { error: "iface required (GET /soc/wifi/interfaces)" }); return true; }
       if (!/^[A-Za-z0-9_.-]+$/.test(iface)) { sendJSON(res, 400, { error: "invalid iface name" }); return true; }
-      if (!/^[0-9]{1,3}[a-e]?$/.test(channel)) { sendJSON(res, 400, { error: "invalid channel (e.g. 6a, 36b)" }); return true; }
+      const chanBase = parseInt(channel, 10);
+      if (!VALID_CH.has(chanBase)) { sendJSON(res, 400, { error: "invalid channel — 2.4G: 1-14 (ch14 = 2484 MHz), 5G: standard slots (e.g. 6a, 36b)" }); return true; }
       if (!["passive", "reauth", "deauth", "deauth_all"].includes(mode)) { sendJSON(res, 400, { error: "mode must be passive | reauth | deauth | deauth_all" }); return true; }
 
       // lifeline is never capturable
       if (iface === "wlp0s20f3") {
         sendJSON(res, 403, { error: "wlp0s20f3 is the CONNECTIVITY card — capture on it is forbidden (it would cut the mgmt lifeline)" });
+        return true;
+      }
+
+      // reauth is lab-only: it restarts OUR OZZU-TEST client on wlan1, so the
+      // capture card must be one of the hwsim lab radios (wlan*) — on the
+      // attack card it would just be a silent passive listen (KK 2026-12-02).
+      if (mode === "reauth" && !/^wlan[0-9]+$/.test(iface)) {
+        sendJSON(res, 400, { error: "reauth is lab-only — it restarts our own OZZU-TEST client; select a lab card (wlan*) or use passive" });
         return true;
       }
 
