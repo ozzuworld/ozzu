@@ -1,18 +1,19 @@
 // routes/ozzu-source.js — AltStore Source manifest + IPA download for the Ozzu app.
 //
-// Lets the iPhone subscribe to http://10.9.0.5:3333/ozzu.json (over the WG VPN)
-// as a source in
+// Lets the iPhone subscribe to https://ozzu.app/ozzu.json as a source in
 // AltStore Classic or SideStore. The store polls the JSON, sees a new version,
 // fetches the IPA from downloadURL, re-signs on-device with King Kazuma's free
 // Apple ID, installs. No more PC sideload trip for each Ozzu update.
 //
 // Source: dir_1778958643514. Spec: faq.altstore.io/developers/make-a-source
 //
-// Served over the WireGuard VPN (KK 2026-12-02, dir_1796222769666): the
-// ozzu.app domain is retired for this flow — the phone fetches everything
-// (setup page, pairing file, source manifest, IPA) from bridge-01 directly at
-// http://10.9.0.5:3333. Still no per-request auth (the store polls the
-// manifest), but it is no longer reachable from the public internet.
+// Served PUBLICLY on ozzu.app (KK override 2026-12-02, dir_1796233316058-era:
+// "we need it without the vpn" — supersedes the WG-only flow of
+// dir_1796222769666, which existed only because ozzu.world was dead). The
+// source manifest, IPA, icon and pairing file ride the public nginx root
+// blocks (ozzu.json / ozzu-latest.ipa / icon.png / iphone-pairing) on both
+// the edge and the bridge. Still no per-request auth on these paths — they
+// are open-by-design (the store polls the manifest; no PII, no auth surface).
 
 module.exports = function createOzzuSourceRoutes(ctx) {
   const { log: logObj, sendJSON, fs, path } = ctx;
@@ -21,7 +22,11 @@ module.exports = function createOzzuSourceRoutes(ctx) {
   const IPA_PATH = "/home/gcp/ozzu/artifacts/ozzu-latest.ipa";
   const IPA_META_PATH = "/home/gcp/ozzu/artifacts/ozzu-latest.meta.json";
   const APP_JSON_PATH = "/home/gcp/ozzu/frontend/app.json";
-  const PUBLIC_BASE = process.env.BRIDGE_PUBLIC_URL || "http://10.9.0.5:3333";
+  // Public-first (KK 2026-12-02: "we need it without the vpn"). Root base so the
+  // manifest's downloadURL/iconURL ride the DEDICATED public nginx blocks
+  // (ozzu-latest.ipa: buffering off, 600s timeout; icon.png) instead of the
+  // rate-limited generic /bridge/ location.
+  const PUBLIC_BASE = process.env.BRIDGE_PUBLIC_URL || "https://ozzu.app";
 
   // One-shot pairing-file delivery for King Kazuma's iPhone → SideStore import.
   // Cipher writes /tmp/ozzu-bridge/iphone-pairing.mobiledevicepairing + /tmp/ozzu-bridge/iphone-pairing.token
