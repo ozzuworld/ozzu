@@ -57,6 +57,7 @@ interface Ap {
   authentication: string | null;
   clients: { mac: string; vendor: string }[];
   handshake: boolean;
+  hs: "full" | "half" | "pmkid" | null;
   first_seen: string | null;
   last_seen: string | null;
 }
@@ -245,10 +246,15 @@ export default function WifiCaptureScreen() {
   // handshake state for the selected AP (event feed is oldest→newest)
   const hsEvents = events.filter((e) => e.tag === "wifi.client.handshake");
   const selHs = [...hsEvents].reverse().find((e) => e.ap === selected) || null;
-  const captured = Boolean(selAp?.handshake) || Boolean(selHs);
-  const hsQuality = selHs
-    ? selHs.full ? "FULL" : selHs.pmkid ? "PMKID" : "HALF"
-    : selAp?.handshake ? "FULL" : null;
+  const captured = Boolean(selAp?.handshake) || Boolean(selAp?.hs) || Boolean(selHs);
+  // per-AP aggregated quality from the bridge first (full > pmkid > half),
+  // event feed as fallback for the selected AP
+  const hsQuality = selAp?.hs === "full" ? "FULL"
+    : selAp?.hs === "pmkid" ? "PMKID"
+    : selAp?.hs === "half" ? "HALF"
+    : selHs
+      ? selHs.full ? "FULL" : selHs.pmkid ? "PMKID" : "HALF"
+      : selAp?.handshake ? "FULL" : null;
   const hsFile = selHs?.file || (selAp ? `${selAp.ssid || "net"}_${selAp.bssid}.pcap` : null);
 
   const recentCaps = [...hsEvents].reverse().filter((e) => e.file).slice(0, 4);
@@ -521,7 +527,10 @@ export default function WifiCaptureScreen() {
                         {safe(a.ssid || "<hidden>")}
                       </Text>
                       <Chip label={safe(a.encryption)} color={a.encryption === "OPEN" ? colors.warning : colors.gray[300]} />
-                      {a.handshake ? <Chip label="✓ HS" color={colors.success} /> : null}
+                      {a.hs === "full" ? <Chip label="✓ HS FULL" color={colors.success} />
+                        : a.hs === "pmkid" ? <Chip label="◇ PMKID" color={colors.success} />
+                        : a.hs === "half" ? <Chip label="~ HS HALF" color={colors.warning} />
+                        : a.handshake ? <Chip label="✓ HS" color={colors.success} /> : null}
                     </View>
                     <Text style={{ color: colors.gray[400], fontFamily: MONO, fontSize: 10, marginTop: 3 }} numberOfLines={1}>
                       {safe(a.bssid)} · ch {a.channel ?? "?"} · {a.clients.length} client{a.clients.length === 1 ? "" : "s"}

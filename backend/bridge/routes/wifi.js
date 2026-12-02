@@ -750,15 +750,58 @@ fi
       if (r.status !== 200) { sendJSON(res, 502, { error: "bettercap unreachable", detail: String(r.error || r.body || "").slice(0, 200) }); return true; }
       let s;
       try { s = JSON.parse(r.body); } catch (e) { sendJSON(res, 502, { error: "bettercap returned non-JSON session" }); return true; }
+
+      // Per-AP handshake quality from the recent event feed (KK 2026-12-02):
+      // bettercap's per-AP "handshake" flag is binary — the FULL-vs-HALF truth
+      // lives in wifi.client.handshake events. Aggregate recent events per AP
+      // (full > pmkid > half) so the app list can badge each network.
+      const hsByAp = new Map(); // bssid(lower) -> { full, pmkid, half }
+      try {
+        const er = await bettercapReq("GET", "/api/events?n=500");
+        if (er.status === 200) {
+          const evs = JSON.parse(er.body);
+          if (Array.isArray(evs)) {
+            for (const e of evs) {
+              if (e.tag !== "wifi.client.handshake") continue;
+              const d = e.data || {};
+              const apRaw = d.ap || (d.AP && (d.AP.mac || d.AP.hostname)) || null;
+              if (!apRaw) continue;
+              const key = String(apRaw).toLowerCase();
+              const cur = hsByAp.get(key) || { full: false, pmkid: false, half: false };
+              if (d.full) cur.full = true;
+              if (d.pmkid) cur.pmkid = true;
+              if (d.half) cur.half = true;
+              hsByAp.set(key, cur);
+            }
+          }
+        }
+      } catch (e) {}
+      const hsOf = (mac) => {
+        const cur = hsByAp.get(String(mac || "").toLowerCase());
+        if (!cur) return null;
+        if (cur.full) return "full";
+        if (cur.pmkid) return "pmkid";
+        if (cur.half) return "half";
+        return null;
+      };
+
       const ifc = s.interface || {};
+      // Sort by connected clients first (KK 2026-12-02) so the list order
+      // stops jumping with RSSI flutter; tie-break by rssi, then bssid for
+      // a fully stable order.
       const aps = ((s.wifi && s.wifi.aps) || []).map((a) => ({
         bssid: a.mac, ssid: a.hostname || null, vendor: a.vendor || "",
         channel: a.channel || null, frequency: a.frequency || null, rssi: a.rssi,
         encryption: a.encryption || "OPEN", cipher: a.cipher || null, authentication: a.authentication || null,
         clients: (a.clients || []).map((c) => ({ mac: c.mac, vendor: c.vendor || "" })),
         handshake: Boolean(a.handshake),
+        hs: hsOf(a.mac),
         first_seen: a.first_seen || null, last_seen: a.last_seen || null,
-      })).sort((x, y) => (y.rssi || -999) - (x.rssi || -999));
+      })).sort((x, y) =>
+        ((y.clients || []).length - (x.clients || []).length)
+        || ((y.rssi || -999) - (x.rssi || -999))
+        || String(x.bssid || "").localeCompare(String(y.bssid || ""))
+      );
       sendJSON(res, 200, {
         host: "bridge-01", engine: "bettercap", version: s.version || null,
         started_at: s.started_at || null,
